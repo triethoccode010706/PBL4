@@ -14,6 +14,7 @@ namespace Server.Application
         event Action? ServerStarted;
         event Action<string>? ServerStartFailed;
         event Action<string, ScreenFrame>? ScreenFrameReceived;
+        IReadOnlyList<ClientListEntry> GetClientList();
         Task StopAsync();
         void Start();
         void Stop();

@@ -64,14 +64,24 @@ class Program
                 frameSender);
         IMouseController mouseController = new MouseController();
         IKeyboardController keyboardController = new KeyboardController();
-        IClientAgent agent = new ClientAgent( tcpClient,new MachineInfoProvider(),screenCapture, streaming,mouseController,keyboardController);
-
-        agent.Log += Console.WriteLine;
+        
 
         try
         {
-            string serverIp = args.Length > 0? args[0] : "127.0.0.1";
+            Guid clientId = ClientIdentityStore.LoadOrCreate();
 
+            IClientAgent agent = new ClientAgent(
+                tcpClient,
+                new MachineInfoProvider(),
+                screenCapture,
+                streaming,
+                mouseController,
+                keyboardController,
+                clientId);
+
+            agent.Log += Console.WriteLine;
+
+            string serverIp = args.Length > 0 ? args[0] : "127.0.0.1";
             await agent.RunAsync(serverIp, 5000, cts.Token);
         }
         catch (OperationCanceledException)

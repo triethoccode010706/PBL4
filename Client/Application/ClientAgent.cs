@@ -11,10 +11,11 @@ namespace Client.Application
         private readonly IScreenStreamingService _streaming;
         private readonly IMouseController _mouseController;
         private readonly IKeyboardController _keyboardController;
+        private readonly Guid _clientId;
         public event Action<string>? Log;
 
         public ClientAgent(ITcpClient tcpClient,IMachineInfoProvider machineInfoProvider,IScreenCapture screenCapture,
-            IScreenStreamingService streaming,IMouseController mouseController, IKeyboardController keyboardController)
+            IScreenStreamingService streaming,IMouseController mouseController, IKeyboardController keyboardController, Guid clientId)
         {
             _tcpClient = tcpClient;
             _machineInfoProvider = machineInfoProvider;
@@ -22,6 +23,7 @@ namespace Client.Application
             _streaming = streaming;
             _mouseController = mouseController;
             _keyboardController = keyboardController;
+            _clientId = clientId;
         }
         public async Task RunAsync(
             string serverIp,
@@ -37,7 +39,7 @@ namespace Client.Application
             }
 
             var dispatcher = ClientDispatcherFactory.Create( _machineInfoProvider, secretKey, _screenCapture, _streaming,
-                _mouseController,_keyboardController,ReleaseInputState,cancellationToken);
+                _mouseController,_keyboardController,ReleaseInputState,cancellationToken,_clientId);
             bool connected = await _tcpClient.ConnectAsync(serverIp, port, cancellationToken);
             if (!connected)
             {

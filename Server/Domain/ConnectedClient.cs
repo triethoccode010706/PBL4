@@ -16,6 +16,7 @@ namespace Server.Domain
 
         public ClientStatus Status { get; private set; }
         public DateTime? LastHeartbeatAt { get; private set; }
+        public Guid ClientId { get; internal set; }
 
         private readonly object _stateLock = new();
 
@@ -107,6 +108,16 @@ namespace Server.Domain
                     CpuInfo = CpuInfo,
                     RamInfo = RamInfo
                 };
+            }
+        }
+        public void MarkDisconnected()
+        {
+            lock (_stateLock)
+            {
+                if (Status == ClientStatus.Connected)
+                {
+                    Status = ClientStatus.Disconnected;
+                }
             }
         }
     }

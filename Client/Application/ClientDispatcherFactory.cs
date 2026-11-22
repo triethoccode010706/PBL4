@@ -14,7 +14,8 @@ namespace Client.Application
     IMouseController mouseController,
     IKeyboardController keyboardController,
     Action releaseInput,
-    CancellationToken sessionToken)
+    CancellationToken sessionToken,
+    Guid clientId)
         {
             var dispatcher = new CommandDispatcher();
 
@@ -22,7 +23,7 @@ namespace Client.Application
             dispatcher.Register(new DisconnectCommandHandler());
 
             dispatcher.Register(
-                new GetInfoCommandHandler(machineInfoProvider));
+                new GetInfoCommandHandler(machineInfoProvider, clientId));
 
             dispatcher.Register(
                 new AuthenticateCommandHandler(secretKey));

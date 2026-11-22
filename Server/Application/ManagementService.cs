@@ -330,7 +330,8 @@ namespace Server.Application
                 info.IpAddress ?? string.Empty,
                 info.OsDescription ?? string.Empty,
                 info.CpuInfo ?? string.Empty,
-                info.RamInfo ?? string.Empty);
+                info.RamInfo ?? string.Empty,
+                info.ClientId);
 
             if (!updated)
             {
@@ -509,6 +510,10 @@ namespace Server.Application
             }
 
             ScreenFrameReceived?.Invoke(sessionId, frame);
+        }
+        public IReadOnlyList<ClientListEntry> GetClientList()
+        {
+            return _clientManager.GetClientList();
         }
     }
 }
