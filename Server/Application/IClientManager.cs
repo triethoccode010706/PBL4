@@ -20,6 +20,7 @@ namespace Server.Application
         bool UpdateMachineName(string sessionId, string machineName);
         bool UpdateHeartbeat(string sessionId, DateTime heartbeatAt);
         IReadOnlyList<ConnectedClient> GetTimedOutClients(TimeSpan timeout,DateTime now);
+        IReadOnlyList<ClientListEntry> GetClientList();
         event Action<ConnectedClient>? ClientUpdated;
 
 
@@ -30,7 +31,8 @@ namespace Server.Application
             string ipAddress,
             string osDescription,
             string cpuInfo,
-            string ramInfo);
+            string ramInfo,
+            Guid clientId);
 
     }
 }

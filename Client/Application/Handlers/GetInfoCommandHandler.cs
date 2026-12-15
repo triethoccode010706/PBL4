@@ -10,10 +10,14 @@ namespace Client.Application.Handlers
     {
         private readonly IMachineInfoProvider _machineInfoProvider;
 
+        private readonly Guid _clientId;
+
         public GetInfoCommandHandler(
-            IMachineInfoProvider machineInfoProvider)
+            IMachineInfoProvider machineInfoProvider,
+            Guid clientId)
         {
             _machineInfoProvider = machineInfoProvider;
+            _clientId = clientId;
         }
 
         public CommandType CommandType => CommandType.GET_INFO;
@@ -38,7 +42,8 @@ namespace Client.Application.Handlers
                     IpAddress = info.IpAddress,
                     OsDescription = info.OsDescription,
                     CpuInfo = info.CpuInfo,
-                    RamInfo = info.RamInfo
+                    RamInfo = info.RamInfo,
+                    ClientId = _clientId
                 };
 
                 string json = JsonSerializer.Serialize(dto);
