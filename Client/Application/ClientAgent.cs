@@ -1,146 +1,147 @@
+using System.Security.Cryptography;
 using Client.Domain;
 using Client.Infrastructure;
 using Shared.Protocol;
+
 namespace Client.Application
 {
     public sealed class ClientAgent : IClientAgent
     {
         private readonly ITcpClient _tcpClient;
+        private readonly IServerDiscoverer _serverDiscoverer;
         private readonly IMachineInfoProvider _machineInfoProvider;
         private readonly IScreenCapture _screenCapture;
         private readonly IScreenStreamingService _streaming;
         private readonly IMouseController _mouseController;
         private readonly IKeyboardController _keyboardController;
         private readonly Guid _clientId;
+
+        private string _currentPairingCode;
+
+        public string CurrentPairingCode => _currentPairingCode;
+        public event Action<string>? PairingCodeChanged;
+        public event Action<ClientConnectionState, string>? StateChanged;
         public event Action<string>? Log;
 
-        public ClientAgent(ITcpClient tcpClient,IMachineInfoProvider machineInfoProvider,IScreenCapture screenCapture,
-            IScreenStreamingService streaming,IMouseController mouseController, IKeyboardController keyboardController, Guid clientId)
+        public ClientAgent(
+            ITcpClient tcpClient,
+            IServerDiscoverer serverDiscoverer,
+            IMachineInfoProvider machineInfoProvider,
+            IScreenCapture screenCapture,
+            IScreenStreamingService streaming,
+            IMouseController mouseController,
+            IKeyboardController keyboardController,
+            Guid clientId)
         {
             _tcpClient = tcpClient;
+            _serverDiscoverer = serverDiscoverer;
             _machineInfoProvider = machineInfoProvider;
             _screenCapture = screenCapture;
             _streaming = streaming;
             _mouseController = mouseController;
             _keyboardController = keyboardController;
             _clientId = clientId;
+            _currentPairingCode = GenerateCode();
         }
-        public async Task RunAsync(
-            string serverIp,
-            int port,
+
+        public string RegeneratePairingCode()
+        {
+            _currentPairingCode = GenerateCode();
+            PairingCodeChanged?.Invoke(_currentPairingCode);
+            return _currentPairingCode;
+        }
+
+        public async Task RunWithAutoDiscoveryAsync(
+            string? manualServerIp,
+            int defaultPort,
             CancellationToken cancellationToken = default)
         {
-            string? secretKey =Environment.GetEnvironmentVariable("PBL4_AUTH_KEY");
+            PairingCodeChanged?.Invoke(_currentPairingCode);
 
-            if (string.IsNullOrWhiteSpace(secretKey))
-            {
-                throw new InvalidOperationException(
-                    "Chưa cấu hình biến môi trường PBL4_AUTH_KEY.");
-            }
-
-            var dispatcher = ClientDispatcherFactory.Create( _machineInfoProvider, secretKey, _screenCapture, _streaming,
-                _mouseController,_keyboardController,ReleaseInputState,cancellationToken,_clientId);
-            bool connected = await _tcpClient.ConnectAsync(serverIp, port, cancellationToken);
-            if (!connected)
-            {
-                WriteLog("Không kết nối được máy quản lý.");
-                return;
-            }
-
-            var protocol = new ProtocolSession(_tcpClient, _tcpClient.Stream, dispatcher);
-
-            protocol.CommandReceived += command =>
-                WriteLog($"[Máy quản lý] {command.Type} (id={command.RequestId})");
-
-            protocol.ResponseSent += response =>
-            {
-                if (response.Success)
-                {
-                    WriteLog($"[OK] {response.Message}");
-                }
-                else
-                {
-                    WriteLog($"[LỖI {response.ErrorCode}] {response.Message}");
-                }
-            };
-
-            WriteLog("Đã kết nối máy quản lý. Đang chờ lệnh... (Ctrl+C để thoát)");
-
-            try
-            {
-                await protocol.RunAsync(cancellationToken);
-            }
-            finally
+            while (!cancellationToken.IsCancellationRequested)
             {
                 try
                 {
-                    _keyboardController.ReleaseAll();
+                    string targetIp = manualServerIp?.Trim() ?? string.Empty;
+                    int targetPort = defaultPort;
+
+                    if (string.IsNullOrEmpty(targetIp))
+                    {
+                        StateChanged?.Invoke(ClientConnectionState.Discovering, "Đang tìm máy chủ trong mạng LAN...");
+                        var found = await _serverDiscoverer.DiscoverAsync(cancellationToken);
+                        if (found != null)
+                        {
+                            targetIp = found.Value.Ip;
+                            targetPort = found.Value.Port;
+                        }
+                        else
+                        {
+                            targetIp = "127.0.0.1";
+                        }
+                    }
+
+                    StateChanged?.Invoke(ClientConnectionState.Connecting, $"Đang kết nối tới {targetIp}:{targetPort}...");
+
+                    var dispatcher = ClientDispatcherFactory.Create(
+                        _machineInfoProvider,
+                        () => _currentPairingCode,
+                        () => StateChanged?.Invoke(ClientConnectionState.Paired, "Đang được hỗ trợ điều khiển màn hình"),
+                        _screenCapture,
+                        _streaming,
+                        _mouseController,
+                        _keyboardController,
+                        ReleaseInputState,
+                        cancellationToken,
+                        _clientId);
+
+                    bool connected = await _tcpClient.ConnectAsync(targetIp, targetPort, cancellationToken);
+                    if (!connected)
+                    {
+                        StateChanged?.Invoke(ClientConnectionState.Disconnected, "Không tìm thấy máy chủ. Đang thử lại...");
+                        await Task.Delay(3000, cancellationToken);
+                        continue;
+                    }
+
+                    var protocol = new ProtocolSession(_tcpClient, _tcpClient.Stream, dispatcher);
+                    StateChanged?.Invoke(ClientConnectionState.WaitingForPairing, "Sẵn sàng! Gửi mã 6 số trên cho người hỗ trợ.");
+
+                    await protocol.RunAsync(cancellationToken);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    break;
                 }
                 catch (Exception ex)
                 {
-                    WriteLog(
-                        "Không thể thả hết phím khi kết thúc phiên: "
-                        + ex.Message);
+                    Log?.Invoke($"Lỗi phiên: {ex.Message}");
                 }
                 finally
                 {
-                    try
-                    {
-                        ReleaseInputState();
-                    }
-                    catch (Exception ex)
-                    {
-                        WriteLog(
-                            "Lỗi khi giải phóng chuột/bàn phím: "
-                            + ex.Message);
-                    }
-                    finally
-                    {
-                        try
-                        {
-                            await _streaming.StopAsync();
-                        }
-                        finally
-                        {
-                            _tcpClient.Disconnect();
-                        }
-                    }
+                    await CleanupSessionAsync();
+                }
+
+                if (!cancellationToken.IsCancellationRequested)
+                {
+                    StateChanged?.Invoke(ClientConnectionState.Disconnected, "Mất kết nối máy chủ. Đang kết nối lại...");
+                    await Task.Delay(3000, cancellationToken);
                 }
             }
         }
 
-        private void WriteLog(string message)
+        private static string GenerateCode() =>
+            RandomNumberGenerator.GetInt32(100000, 1000000).ToString();
+
+        private async Task CleanupSessionAsync()
         {
-            Log?.Invoke(message);
+            try { ReleaseInputState(); } catch { }
+            try { await _streaming.StopAsync(); } catch { }
+            _tcpClient.Disconnect();
         }
+
         private void ReleaseInputState()
         {
-            var errors = new List<Exception>();
-
-            try
-            {
-                _mouseController.ReleaseAll();
-            }
-            catch (Exception ex)
-            {
-                errors.Add(ex);
-            }
-
-            try
-            {
-                _keyboardController.ReleaseAll();
-            }
-            catch (Exception ex)
-            {
-                errors.Add(ex);
-            }
-
-            if (errors.Count > 0)
-            {
-                throw new AggregateException(
-                    "Không thể giải phóng hết trạng thái điều khiển.",
-                    errors);
-            }
+            _mouseController.ReleaseAll();
+            _keyboardController.ReleaseAll();
         }
     }
 }

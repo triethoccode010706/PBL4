@@ -13,8 +13,10 @@ namespace Shared.Models
         DISCONNECT = 9,
         AUTHENTICATE = 10,
         CAPTURE_SCREEN = 11,
-        MOUSE_DOWN,
-        MOUSE_UP,
-        MOUSE_WHEEL
+        MOUSE_DOWN = 12,
+        MOUSE_UP = 13,
+        MOUSE_WHEEL = 14,
+        REGISTER_PAIRING = 15,
+        PAIR_APPROVED = 16
     }
 }

@@ -205,12 +205,24 @@ namespace Shared.Protocol
                 }
             }
         }
-        public void MarkAuthenticated()
+        public void MarkPendingPairing()
         {
             if (AuthStatus != AuthenticationStatus.NotAuthenticated)
             {
                 throw new InvalidOperationException(
-                    "Phiên không ở trạng thái chờ xác thực.");
+                    "Phiên không ở trạng thái khởi tạo để chờ ghép nối.");
+            }
+
+            AuthStatus = AuthenticationStatus.PendingPairing;
+        }
+
+        public void MarkAuthenticated()
+        {
+            if (AuthStatus != AuthenticationStatus.NotAuthenticated &&
+                AuthStatus != AuthenticationStatus.PendingPairing)
+            {
+                throw new InvalidOperationException(
+                    "Phiên không ở trạng thái chờ xác thực hoặc chờ ghép nối.");
             }
 
             AuthStatus = AuthenticationStatus.Authenticated;

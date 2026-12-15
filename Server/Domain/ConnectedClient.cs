@@ -14,15 +14,16 @@ namespace Server.Domain
         public string CpuInfo { get; private set; } = string.Empty;
         public string RamInfo { get; private set; } = string.Empty;
 
+        public string PairingCode { get; private set; } = string.Empty;
+        public bool IsPaired { get; private set; }
+
         public ClientStatus Status { get; private set; }
         public DateTime? LastHeartbeatAt { get; private set; }
         public Guid ClientId { get; internal set; }
 
         private readonly object _stateLock = new();
 
-        public ConnectedClient(
-            string sessionId,
-            string remoteEndPoint)
+        public ConnectedClient(string sessionId, string remoteEndPoint)
         {
             SessionId = sessionId;
             RemoteEndPoint = remoteEndPoint;
@@ -33,18 +34,28 @@ namespace Server.Domain
             LastHeartbeatAt = null;
         }
 
-        public void UpdateMachineName(string machineName)
+        public void SetPairingCode(string code)
         {
-            if (string.IsNullOrWhiteSpace(machineName))
-            {
-                return;
-            }
-
             lock (_stateLock)
             {
-                MachineName = machineName;
+                PairingCode = code ?? string.Empty;
             }
         }
+
+        public void MarkPaired()
+        {
+            lock (_stateLock)
+            {
+                IsPaired = true;
+            }
+        }
+
+        public void UpdateMachineName(string machineName)
+        {
+            if (string.IsNullOrWhiteSpace(machineName)) return;
+            lock (_stateLock) { MachineName = machineName; }
+        }
+
         public void UpdateSystemInfo(
             string machineName,
             string userName,
@@ -70,9 +81,7 @@ namespace Server.Domain
         {
             lock (_stateLock)
             {
-                if (Status != ClientStatus.Connected)
-                    return false;
-
+                if (Status != ClientStatus.Connected) return false;
                 LastHeartbeatAt = heartbeatAt;
                 return true;
             }
@@ -82,14 +91,9 @@ namespace Server.Domain
         {
             lock (_stateLock)
             {
-                if (Status != ClientStatus.Connected)
-                    return false;
-
+                if (Status != ClientStatus.Connected) return false;
                 DateTime lastSeen = LastHeartbeatAt ?? ConnectedAt;
-
-                if (now - lastSeen < timeout)
-                    return false;
-
+                if (now - lastSeen < timeout) return false;
                 Status = ClientStatus.TimedOut;
                 return true;
             }
@@ -110,6 +114,7 @@ namespace Server.Domain
                 };
             }
         }
+
         public void MarkDisconnected()
         {
             lock (_stateLock)

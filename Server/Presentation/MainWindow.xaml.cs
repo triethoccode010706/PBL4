@@ -772,6 +772,41 @@ namespace Server.Presentation
                 selected.Tag is string sessionId &&
                 !_removedSessions.Contains(sessionId);
         }
+        private async void OnPairButtonClick(object sender, RoutedEventArgs e)
+        {
+            if (_isClosing || !_serverRunning) return;
+
+            string code = PairingCodeInput.Text.Trim();
+            PairButton.IsEnabled = false;
+
+            try
+            {
+                var (success, message, sessionId) = await _management.PairByCodeAsync(code);
+                AppendLog(message);
+
+                if (!success || sessionId == null)
+                {
+                    MessageBox.Show(message, "Ghép nối thất bại", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    return;
+                }
+
+                PairingCodeInput.Clear();
+
+                Response screenResp = await _management.SendCommandAsync(sessionId, CommandType.START_SCREEN);
+                if (screenResp.Success && !_isClosing && !_isClosed && !_removedSessions.Contains(sessionId))
+                {
+                    OpenScreenPreview(sessionId);
+                }
+            }
+            catch (Exception ex)
+            {
+                AppendLog($"Lỗi khi ghép nối: {ex.Message}");
+            }
+            finally
+            {
+                PairButton.IsEnabled = true;
+            }
+        }
 
     }
 }
