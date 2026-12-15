@@ -14,15 +14,22 @@ namespace Server.Application
         event Action? ServerStarted;
         event Action<string>? ServerStartFailed;
         event Action<string, ScreenFrame>? ScreenFrameReceived;
+
+        IReadOnlyList<ClientListEntry> GetClientList();
         Task StopAsync();
         void Start();
         void Stop();
+
+        Task<(bool Success, string Message, string? SessionId)> PairByCodeAsync(
+            string pairingCode,
+            CancellationToken cancellationToken = default);
 
         Task<Response> SendCommandAsync(
             string sessionId,
             CommandType commandType,
             CancellationToken cancellationToken = default);
-        Task<Response> SendCommandAsync( 
+
+        Task<Response> SendCommandAsync(
             string sessionId,
             CommandType commandType,
             string data,

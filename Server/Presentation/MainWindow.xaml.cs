@@ -34,13 +34,13 @@ namespace Server.Presentation
         private readonly HashSet<string> _stoppingScreens = new();
 
         private readonly Dictionary<string, Task> _inputTasks = new();
-
+        private readonly Dictionary<string, ListBoxItem> _clientRows = new();
 
         public MainWindow(IManagementService management)
         {
             _management = management;
             InitializeComponent();
-            Closed += OnClosed;
+            ClientList.SelectionChanged += (_, _) => UpdateSendCommandButton();
             BindApplicationEvents();
 
             StatusText.Text = "Đang khởi động Server...";
@@ -135,16 +135,37 @@ namespace Server.Presentation
 
         private void BindApplicationEvents()
         {
+
+
             _management.ClientConnected += client =>
             {
-                RunOnUiThread(() => AddClient(client));
+                RunOnUiThread(() =>
+                {
+                    RefreshClientList();
+                    AppendLog($"Client kết nối: {client.SessionId} từ {client.RemoteEndPoint}");
+                });
+            };
+
+            _management.ClientUpdated += _ =>
+            {
+                RunOnUiThread(RefreshClientList);
             };
 
             _management.ClientDisconnected += sessionId =>
             {
-                RunOnUiThread(() => RemoveClient(sessionId));
-            };
+                RunOnUiThread(() =>
+                {
+                    _removedSessions.Add(sessionId);
 
+                    if (_screenWindows.TryGetValue(sessionId, out var window))
+                    {
+                        window.CloseAfterStop();
+                    }
+
+                    RefreshClientList();
+                    AppendLog($"Client ngắt kết nối: {sessionId}");
+                });
+            };
             _management.CommandSent += (sessionId, command) =>
             {
                 RunOnUiThread(() =>
@@ -176,11 +197,7 @@ namespace Server.Presentation
                 });
             };
 
-            _management.ClientUpdated += client =>
-            {
-                RunOnUiThread(() => UpdateClient(client));
-            };
-
+            
             _management.ServerStarted += () =>
             {
                 RunOnUiThread(() =>
@@ -195,7 +212,7 @@ namespace Server.Presentation
                     StatusText.Text =
                         "Máy quản lý đang lắng nghe cổng 5000";
 
-                    SendCommandButton.IsEnabled = true;
+                    UpdateSendCommandButton();
 
                     AppendLog("Server đã khởi động.");
                 });
@@ -273,52 +290,6 @@ namespace Server.Presentation
                 action();
             }));
         }
-        private void AddClient(ConnectedClient client)
-        {
-            if (_removedSessions.Contains(client.SessionId))
-            {
-                return;
-            }
-
-            foreach (ListBoxItem item in ClientList.Items)
-            {
-                if (item.Tag as string == client.SessionId)
-                {
-                    return;
-                }
-            }
-            ClientList.Items.Add(new ListBoxItem
-            {
-                Content = FormatClientInfo(client),
-                Tag = client.SessionId
-            });
-
-            if (ClientList.SelectedItem == null)
-            {
-                ClientList.SelectedIndex = 0;
-            }
-
-            AppendLog($"Client kết nối: {client.SessionId} từ {client.RemoteEndPoint}");
-        }
-
-        private void RemoveClient(string sessionId)
-        {
-            _removedSessions.Add(sessionId);
-            if (_screenWindows.TryGetValue( sessionId,out var window))
-            {
-                window.CloseAfterStop();
-            }
-            object? item = ClientList.Items
-                .Cast<object>()
-                .FirstOrDefault(x => x is ListBoxItem listItem
-                    && string.Equals(listItem.Tag as string, sessionId, StringComparison.Ordinal));
-            if (item != null)
-            {
-                ClientList.Items.Remove(item);
-            }
-
-            AppendLog($"Client ngắt kết nối: {sessionId}");
-        }
 
         private async void OnSendCommandClick(object sender, RoutedEventArgs e)
         {
@@ -327,11 +298,16 @@ namespace Server.Presentation
                 return;
             }
 
-            if (ClientList.SelectedItem is not ListBoxItem selected
-                || selected.Tag is not string sessionId
-                || string.IsNullOrWhiteSpace(sessionId))
+            if (ClientList.SelectedItem is not ListBoxItem selected)
             {
                 AppendLog("Hãy chọn một Client trước khi gửi lệnh.");
+                return;
+            }
+
+            if (selected.Tag is not string sessionId ||
+                _removedSessions.Contains(sessionId))
+            {
+                AppendLog("Client đang Offline.");
                 return;
             }
             if (_stoppingScreens.Contains(sessionId))
@@ -395,26 +371,10 @@ namespace Server.Presentation
             {
                 _isSending = false;
 
-                if (!_isClosed)
-                {
-                    SendCommandButton.IsEnabled =
-                        _serverRunning && !_isClosing;
-                }
+                UpdateSendCommandButton();
             }
         }
-        private void UpdateClient(ConnectedClient client)
-        {
-            foreach (ListBoxItem item in ClientList.Items)
-            {
-                string? sessionId = item.Tag as string;
-
-                if (sessionId == client.SessionId)
-                {
-                    item.Content = FormatClientInfo(client);
-                    break;
-                }
-            }
-        }
+      
 
         private void AppendLog(string line)
         {
@@ -474,9 +434,8 @@ namespace Server.Presentation
                 Close();
             }
         }
-        private static string FormatClientInfo(ConnectedClient client)
+        private static string FormatClientInfo(ClientSystemInfo info)
         {
-            ClientSystemInfo info = client.GetSystemInfoSnapshot();
 
             return $"Tên máy: {info.MachineName} | "
                 + $"Người dùng: {info.UserName} | "
@@ -749,6 +708,103 @@ namespace Server.Presentation
             finally
             {
                 _stoppingScreens.Remove(sessionId);
+            }
+        }
+        private void RefreshClientList()
+        {
+            IReadOnlyList<ClientListEntry> entries = _management.GetClientList();
+            var visibleKeys = new HashSet<string>();
+
+            var previousSelection = ClientList.SelectedItem as ListBoxItem;
+            string? previousSessionId = previousSelection?.Tag as string;
+
+            foreach (ClientListEntry entry in entries)
+            {
+                visibleKeys.Add(entry.RowKey);
+
+                if (!_clientRows.TryGetValue(entry.RowKey, out var item))
+                {
+                    item = new ListBoxItem();
+                    _clientRows.Add(entry.RowKey, item);
+                    ClientList.Items.Add(item);
+                }
+
+                item.Tag = entry.ActiveSessionId;
+                string status = entry.ActiveSessionId == null ? "Offline" : "Online";
+                item.Content = $"[{status}] {FormatClientInfo(entry.Info)}";
+            }
+
+            foreach (string key in _clientRows.Keys.ToArray())
+            {
+                if (!visibleKeys.Contains(key))
+                {
+                    ClientList.Items.Remove(_clientRows[key]);
+                    _clientRows.Remove(key);
+                }
+            }
+
+            if (previousSelection != null &&
+                ClientList.Items.Contains(previousSelection))
+            {
+                ClientList.SelectedItem = previousSelection;
+            }
+            else if (previousSessionId != null)
+            {
+                ClientList.SelectedItem = _clientRows.Values.FirstOrDefault(
+                    item => Equals(item.Tag, previousSessionId));
+            }
+
+            if (ClientList.SelectedItem == null && ClientList.Items.Count > 0)
+            {
+                ClientList.SelectedIndex = 0;
+            }
+
+            UpdateSendCommandButton();
+        }
+        private void UpdateSendCommandButton()
+        {
+            SendCommandButton.IsEnabled =
+                _serverRunning &&
+                !_isSending &&
+                !_isClosing &&
+                !_isClosed &&
+                ClientList.SelectedItem is ListBoxItem selected &&
+                selected.Tag is string sessionId &&
+                !_removedSessions.Contains(sessionId);
+        }
+        private async void OnPairButtonClick(object sender, RoutedEventArgs e)
+        {
+            if (_isClosing || !_serverRunning) return;
+
+            string code = PairingCodeInput.Text.Trim();
+            PairButton.IsEnabled = false;
+
+            try
+            {
+                var (success, message, sessionId) = await _management.PairByCodeAsync(code);
+                AppendLog(message);
+
+                if (!success || sessionId == null)
+                {
+                    MessageBox.Show(message, "Ghép nối thất bại", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    return;
+                }
+
+                PairingCodeInput.Clear();
+
+                Response screenResp = await _management.SendCommandAsync(sessionId, CommandType.START_SCREEN);
+                if (screenResp.Success && !_isClosing && !_isClosed && !_removedSessions.Contains(sessionId))
+                {
+                    OpenScreenPreview(sessionId);
+                }
+            }
+            catch (Exception ex)
+            {
+                AppendLog($"Lỗi khi ghép nối: {ex.Message}");
+            }
+            finally
+            {
+                PairButton.IsEnabled = true;
             }
         }
 
