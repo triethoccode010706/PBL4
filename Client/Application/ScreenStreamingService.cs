@@ -1,27 +1,33 @@
 ﻿using Shared.Models;
-using Shared.Network;
-using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Text;
-using System.Threading.Tasks;
 using Client.Domain;
+using Shared.Protocol;
+using System.Net.Sockets;
 namespace Client.Application
 {
     public sealed class ScreenStreamingService : IScreenStreamingService
     {
         private readonly IScreenCapture _capture;
-        private readonly IScreenFrameSender _frameSender;
+        private readonly string _serverIp;
+        private readonly int _serverPort;
 
         private readonly SemaphoreSlim _lifecycleLock = new(1, 1);
 
         private CancellationTokenSource? _streamCts;
         private Task? _streamTask;
+        private uint _nextFrameId;
 
-        public ScreenStreamingService( IScreenCapture capture, IScreenFrameSender frameSender)
+        public ScreenStreamingService(
+            IScreenCapture capture,
+            string serverIp,
+            int serverPort = 5002)
         {
             _capture = capture;
-            _frameSender = frameSender;
+            _serverIp = string.IsNullOrWhiteSpace(serverIp)
+                ? throw new ArgumentException(
+                    "Địa chỉ Server không được rỗng.",
+                    nameof(serverIp))
+                : serverIp;
+            _serverPort = serverPort;
         }
 
         public async Task StartAsync(CancellationToken sessionToken)
@@ -101,18 +107,31 @@ namespace Client.Application
                             + "hoặc chất lượng trước khi streaming.");
                     }
 
-                    var frame = new ScreenFrame
-                    {
-                        ImageData = image
-                    };
-
                     // Giới hạn thời gian chờ gửi một ảnh.
-                    using var sendDeadline =CancellationTokenSource.CreateLinkedTokenSource(sessionToken);
+                    using var sendDeadline =
+                        CancellationTokenSource.CreateLinkedTokenSource(
+                            sessionToken,
+                            cancellationToken);
 
                     sendDeadline.CancelAfter(
                         TimeSpan.FromSeconds(3));
 
-                    await _frameSender.SendAsync(frame, sendDeadline.Token);
+                    uint frameId = unchecked(++_nextFrameId);
+                    IReadOnlyList<byte[]> packets =
+                        UdpScreenPacket.SplitFrame(frameId, image);
+
+                    using var udp = new UdpClient();
+                    foreach (byte[] packet in packets)
+                    {
+                        sendDeadline.Token.ThrowIfCancellationRequested();
+
+                        await udp.SendAsync(
+                                packet,
+                                packet.Length,
+                                _serverIp,
+                                _serverPort)
+                            .WaitAsync(sendDeadline.Token);
+                    }
 
                     await Task.Delay(
                         500,

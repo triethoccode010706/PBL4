@@ -1,8 +1,6 @@
 ﻿using Client.Application;
 using Client.Infrastructure;
 using Client.Domain;
-using Shared.Network;
-using Shared.Protocol;
 class Program
 {
     static async Task Main(string[] args)
@@ -55,13 +53,10 @@ class Program
         IScreenCapture screenCapture =
             new ScreenCaptureService();
 
-        IScreenFrameSender frameSender =
-            new ScreenFrameSender(tcpClient);
-
         IScreenStreamingService streaming =
             new ScreenStreamingService(
                 screenCapture,
-                frameSender);
+                "127.0.0.1");
 
         IClientAgent agent = new ClientAgent(
             tcpClient,

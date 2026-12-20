@@ -14,6 +14,7 @@ namespace Server.Application
         private readonly IHeartbeatService _heartbeatService;
         private readonly IClientManager _clientManager;
         private readonly IAuthenticationService _authenticationService;
+        private readonly UdpScreenReceiver _screenReceiver;
 
         private readonly object _initialInfoLock = new();
         private readonly List<Task> _initialInfoTasks = new();
@@ -30,7 +31,7 @@ namespace Server.Application
         public event Action<string>? ErrorOccurred;
         public event Action? ServerStarted;
         public event Action<string>? ServerStartFailed;
-        public event Action<string, ScreenFrame>? ScreenFrameReceived;
+        public event Action<string, byte[]>? ScreenFrameReceived;
 
         public ManagementService(
             IServer server,
@@ -44,6 +45,7 @@ namespace Server.Application
             _clientManager = clientManager;
             _heartbeatService = heartbeatService;
             _authenticationService = authenticationService;
+            _screenReceiver = new UdpScreenReceiver(connectionManager);
 
             _connectionManager.SessionAdded += session =>
             {
@@ -102,7 +104,10 @@ namespace Server.Application
                 ClientUpdated?.Invoke(client);
             };
 
-            _server.ScreenFrameReceived += OnScreenFrameReceived;
+            _screenReceiver.FrameReceived += (sessionId, jpegBytes) =>
+            {
+                ScreenFrameReceived?.Invoke(sessionId, jpegBytes);
+            };
         }
 
         public void Start()
@@ -137,6 +142,7 @@ namespace Server.Application
             }
 
             _server.Stop();
+            _screenReceiver.Stop();
         }
 
         public async Task StopAsync()
@@ -154,6 +160,7 @@ namespace Server.Application
             Task? serverTask = null;
             Task? heartbeatTask = null;
             Task? timeoutTask = null;
+            Task? screenReceiverTask = null;
 
             bool serverStarted = false;
 
@@ -170,6 +177,9 @@ namespace Server.Application
                 serverStarted = true;
                 ServerStarted?.Invoke();
 
+                screenReceiverTask =
+                    _screenReceiver.StartAsync(_cts.Token);
+
                 heartbeatTask =
                     _heartbeatService.RunAsync(_cts.Token);
 
@@ -179,7 +189,8 @@ namespace Server.Application
                 Task completedTask = await Task.WhenAny(
                     serverTask,
                     heartbeatTask,
-                    timeoutTask);
+                    timeoutTask,
+                    screenReceiverTask);
 
                 await completedTask;
             }
@@ -216,6 +227,7 @@ namespace Server.Application
                 }
 
                 _server.Stop();
+                _screenReceiver.Stop();
 
                 try
                 {
@@ -227,6 +239,18 @@ namespace Server.Application
                 catch (Exception)
                 {
                     // Tiếp tục dọn dẹp các tác vụ khác.
+                }
+
+                try
+                {
+                    if (screenReceiverTask != null)
+                    {
+                        await screenReceiverTask;
+                    }
+                }
+                catch (Exception)
+                {
+                    // UDP screen receiver đã dừng.
                 }
 
                 try
@@ -485,25 +509,5 @@ namespace Server.Application
             }
         }
 
-        private void OnScreenFrameReceived(
-            string sessionId,
-            ScreenFrame frame)
-        {
-            IClientSession? session =
-                _connectionManager.GetSession(sessionId);
-
-            if (session == null || !session.IsConnected)
-            {
-                return;
-            }
-
-            if (session.AuthStatus !=
-                AuthenticationStatus.Authenticated)
-            {
-                return;
-            }
-
-            ScreenFrameReceived?.Invoke(sessionId, frame);
-        }
     }
 }

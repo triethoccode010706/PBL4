@@ -37,18 +37,33 @@ namespace Server.Presentation
 
         public void UpdateFrame(byte[] jpegBytes)
         {
-            using var stream = new MemoryStream(jpegBytes);
+            if (Dispatcher.HasShutdownStarted ||
+                Dispatcher.HasShutdownFinished)
+            {
+                return;
+            }
 
-            var bitmap = new BitmapImage();
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                if (!IsVisible ||
+                    Dispatcher.HasShutdownStarted ||
+                    Dispatcher.HasShutdownFinished)
+                {
+                    return;
+                }
 
-            bitmap.BeginInit();
-            bitmap.CacheOption = BitmapCacheOption.OnLoad;
-            bitmap.DecodePixelWidth = 1600;
-            bitmap.StreamSource = stream;
-            bitmap.EndInit();
-            bitmap.Freeze();
+                using var stream = new MemoryStream(jpegBytes);
+                var bitmap = new BitmapImage();
 
-            _image.Source = bitmap;
+                bitmap.BeginInit();
+                bitmap.CacheOption = BitmapCacheOption.OnLoad;
+                bitmap.DecodePixelWidth = 1600;
+                bitmap.StreamSource = stream;
+                bitmap.EndInit();
+                bitmap.Freeze();
+
+                _image.Source = bitmap;
+            }));
         }
     }
 }

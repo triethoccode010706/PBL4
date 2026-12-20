@@ -141,7 +141,7 @@ namespace Server.Presentation
                     AppendLog("Không thể khởi động Server: " + message);
                 });
             };
-            _management.ScreenFrameReceived += (sessionId, frame) =>
+            _management.ScreenFrameReceived += (sessionId, jpegBytes) =>
             {
                 if (!_pendingFrameUpdates.TryAdd(sessionId, 0))
                 {
@@ -164,7 +164,7 @@ namespace Server.Presentation
                             sessionId,
                             out var window))
                         {
-                            window.UpdateFrame(frame.ImageData);
+                            window.UpdateFrame(jpegBytes);
                         }
                     }
                     catch (Exception ex)
