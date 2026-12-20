@@ -1022,6 +1022,8 @@ namespace Client.Application
                         }
                     }
 
+                    _streaming.ConfigureServerEndpoint(targetIp);
+
                     StateChanged?.Invoke(ClientConnectionState.Connecting, $"Äang káº¿t ná»‘i tá»›i {targetIp}:{targetPort}...");
 
                     var dispatcher = ClientDispatcherFactory.Create(
@@ -1230,6 +1232,8 @@ namespace Client.Application
 {
     public interface IScreenStreamingService
     {
+        void ConfigureServerEndpoint(string serverIp);
+
         Task StartAsync(CancellationToken sessionToken);
 
         Task StopAsync();
@@ -1254,29 +1258,47 @@ namespace Client.Application
 
 ==================== E:\Semester 05\PBL4\Client\Application\ScreenStreamingService.cs ====================
 using Shared.Models;
-using Shared.Network;
-using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Text;
-using System.Threading.Tasks;
 using Client.Domain;
+using Shared.Protocol;
+using System.Net.Sockets;
 namespace Client.Application
 {
     public sealed class ScreenStreamingService : IScreenStreamingService
     {
         private readonly IScreenCapture _capture;
-        private readonly IScreenFrameSender _frameSender;
+        private string _serverIp;
+        private readonly int _serverPort;
 
         private readonly SemaphoreSlim _lifecycleLock = new(1, 1);
 
         private CancellationTokenSource? _streamCts;
         private Task? _streamTask;
+        private uint _nextFrameId;
 
-        public ScreenStreamingService( IScreenCapture capture, IScreenFrameSender frameSender)
+        public ScreenStreamingService(
+            IScreenCapture capture,
+            string serverIp,
+            int serverPort = 5002)
         {
             _capture = capture;
-            _frameSender = frameSender;
+            _serverIp = string.IsNullOrWhiteSpace(serverIp)
+                ? throw new ArgumentException(
+                    "Địa chỉ Server không được rỗng.",
+                    nameof(serverIp))
+                : serverIp;
+            _serverPort = serverPort;
+        }
+
+        public void ConfigureServerEndpoint(string serverIp)
+        {
+            if (string.IsNullOrWhiteSpace(serverIp))
+            {
+                throw new ArgumentException(
+                    "Địa chỉ Server không được rỗng.",
+                    nameof(serverIp));
+            }
+
+            _serverIp = serverIp.Trim();
         }
 
         public async Task StartAsync(CancellationToken sessionToken)
@@ -1339,6 +1361,8 @@ namespace Client.Application
 
         private async Task StreamAsync(CancellationToken cancellationToken,CancellationToken sessionToken)
         {
+            using var udp = new UdpClient();
+
             try
             {
                 while (true)
@@ -1356,18 +1380,30 @@ namespace Client.Application
                             + "hoặc chất lượng trước khi streaming.");
                     }
 
-                    var frame = new ScreenFrame
-                    {
-                        ImageData = image
-                    };
-
                     // Giới hạn thời gian chờ gửi một ảnh.
-                    using var sendDeadline =CancellationTokenSource.CreateLinkedTokenSource(sessionToken);
+                    using var sendDeadline =
+                        CancellationTokenSource.CreateLinkedTokenSource(
+                            sessionToken,
+                            cancellationToken);
 
                     sendDeadline.CancelAfter(
                         TimeSpan.FromSeconds(3));
 
-                    await _frameSender.SendAsync(frame, sendDeadline.Token);
+                    uint frameId = unchecked(++_nextFrameId);
+                    IReadOnlyList<byte[]> packets =
+                        UdpScreenPacket.SplitFrame(frameId, image);
+
+                    foreach (byte[] packet in packets)
+                    {
+                        sendDeadline.Token.ThrowIfCancellationRequested();
+
+                        await udp.SendAsync(
+                                packet,
+                                packet.Length,
+                                _serverIp,
+                                _serverPort)
+                            .WaitAsync(sendDeadline.Token);
+                    }
 
                     await Task.Delay(
                         500,
@@ -2621,8 +2657,6 @@ using Client.Application;
 using Client.Domain;
 using Client.Infrastructure;
 using Client.Presentation;
-using Shared.Network;
-using Shared.Protocol;
 
 class Program
 {
@@ -2636,8 +2670,8 @@ class Program
         ITcpClient tcpClient = new TcpClientService();
         IServerDiscoverer discoverer = new UdpServerDiscoverer(discoveryPort: 5001);
         IScreenCapture screenCapture = new ScreenCaptureService();
-        IScreenFrameSender frameSender = new ScreenFrameSender(tcpClient);
-        IScreenStreamingService streaming = new ScreenStreamingService(screenCapture, frameSender);
+        IScreenStreamingService streaming =
+            new ScreenStreamingService(screenCapture, "127.0.0.1");
         IMouseController mouseController = new MouseController();
         IKeyboardController keyboardController = new KeyboardController();
         Guid clientId = ClientIdentityStore.LoadOrCreate();
@@ -3140,8 +3174,7 @@ namespace Server.Application
         event Action<string>? ErrorOccurred;
         event Action? ServerStarted;
         event Action<string>? ServerStartFailed;
-        event Action<string, ScreenFrame>? ScreenFrameReceived;
-
+        event Action<string, byte[]>? ScreenFrameReceived;
         IReadOnlyList<ClientListEntry> GetClientList();
         Task StopAsync();
         void Start();
@@ -3181,6 +3214,7 @@ namespace Server.Application
         private readonly IHeartbeatService _heartbeatService;
         private readonly IClientManager _clientManager;
         private readonly IAuthenticationService _authenticationService;
+        private readonly UdpScreenReceiver _screenReceiver;
 
         private readonly object _initialInfoLock = new();
         private readonly List<Task> _initialInfoTasks = new();
@@ -3197,7 +3231,7 @@ namespace Server.Application
         public event Action<string>? ErrorOccurred;
         public event Action? ServerStarted;
         public event Action<string>? ServerStartFailed;
-        public event Action<string, ScreenFrame>? ScreenFrameReceived;
+        public event Action<string, byte[]>? ScreenFrameReceived;
 
         public ManagementService(
             IServer server,
@@ -3213,6 +3247,7 @@ namespace Server.Application
             _clientManager = clientManager;
             _heartbeatService = heartbeatService;
             _authenticationService = authenticationService;
+            _screenReceiver = new UdpScreenReceiver(connectionManager);
 
             _connectionManager.SessionAdded += session =>
             {
@@ -3245,10 +3280,25 @@ namespace Server.Application
                 }
             };
 
-            _server.CommandSent += (sessionId, command) => CommandSent?.Invoke(sessionId, command);
-            _server.ResponseReceived += (sessionId, response) => ResponseReceived?.Invoke(sessionId, response);
-            _clientManager.ClientUpdated += client => ClientUpdated?.Invoke(client);
-            _server.ScreenFrameReceived += OnScreenFrameReceived;
+            _server.CommandSent += (sessionId, command) =>
+            {
+                CommandSent?.Invoke(sessionId, command);
+            };
+
+            _server.ResponseReceived += (sessionId, response) =>
+            {
+                ResponseReceived?.Invoke(sessionId, response);
+            };
+
+            _clientManager.ClientUpdated += client =>
+            {
+                ClientUpdated?.Invoke(client);
+            };
+
+            _screenReceiver.FrameReceived += (sessionId, jpegBytes) =>
+            {
+                ScreenFrameReceived?.Invoke(sessionId, jpegBytes);
+            };
         }
 
         public void Start()
@@ -3266,6 +3316,7 @@ namespace Server.Application
 
             _discoveryResponder.Stop();
             _server.Stop();
+            _screenReceiver.Stop();
         }
 
         public async Task StopAsync()
@@ -3279,6 +3330,8 @@ namespace Server.Application
             Task? serverTask = null;
             Task? heartbeatTask = null;
             Task? timeoutTask = null;
+            Task? screenReceiverTask = null;
+
             bool serverStarted = false;
 
             try
@@ -3294,10 +3347,21 @@ namespace Server.Application
                 serverStarted = true;
                 ServerStarted?.Invoke();
 
-                heartbeatTask = _heartbeatService.RunAsync(_cts.Token);
-                timeoutTask = CheckTimeoutsAsync(_cts.Token);
+                screenReceiverTask =
+                    _screenReceiver.StartAsync(_cts.Token);
 
-                Task completedTask = await Task.WhenAny(serverTask, heartbeatTask, timeoutTask);
+                heartbeatTask =
+                    _heartbeatService.RunAsync(_cts.Token);
+
+                timeoutTask =
+                    CheckTimeoutsAsync(_cts.Token);
+
+                Task completedTask = await Task.WhenAny(
+                    serverTask,
+                    heartbeatTask,
+                    timeoutTask,
+                    screenReceiverTask);
+
                 await completedTask;
             }
             catch (OperationCanceledException) when (_cts.IsCancellationRequested)
@@ -3315,8 +3379,10 @@ namespace Server.Application
 
                 _discoveryResponder.Stop();
                 _server.Stop();
+                _screenReceiver.Stop();
 
                 if (serverTask != null) { try { await serverTask; } catch { } }
+                if (screenReceiverTask != null) { try { await screenReceiverTask; } catch { } }
                 try { await _server.WaitForSessionsAsync(); } catch { }
                 if (heartbeatTask != null) { try { await heartbeatTask; } catch { } }
                 if (timeoutTask != null) { try { await timeoutTask; } catch { } }
@@ -3361,32 +3427,59 @@ namespace Server.Application
             targetClient.MarkPaired();
             ClientUpdated?.Invoke(targetClient);
 
-            await SendCommandAsync(targetClient.SessionId, CommandType.PAIR_APPROVED, cancellationToken);
+            await SendCommandAsync(
+                targetClient.SessionId,
+                CommandType.PAIR_APPROVED,
+                cancellationToken);
 
-            return (true, $"ÄÃ£ ghÃ©p ná»‘i thÃ nh cÃ´ng vá»›i {targetClient.MachineName}!", targetClient.SessionId);
+            try
+            {
+                await SendCommandAsync(targetClient.SessionId, CommandType.GET_INFO, _cts.Token);
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch (Exception ex)
+            {
+                ErrorOccurred?.Invoke($"KhÃ´ng láº¥y Ä‘Æ°á»£c thÃ´ng tin Client {targetClient.SessionId}: {ex.Message}");
+            }
+
+            return (
+                true,
+                $"ÄÃ£ ghÃ©p ná»‘i thÃ nh cÃ´ng vá»›i {targetClient.MachineName}!",
+                targetClient.SessionId);
+        }
+
+        public IReadOnlyList<ClientListEntry> GetClientList()
+        {
+            return _clientManager.GetClientList();
         }
 
         private async Task LoadInitialInfoAsync(string sessionId)
         {
             IClientSession? session = _connectionManager.GetSession(sessionId);
             ConnectedClient? client = _clientManager.GetClient(sessionId);
-            if (session == null || client == null) return;
+            if (session == null || client == null)
+            {
+                return;
+            }
 
             try
             {
-                string? pairingCode = await _authenticationService.RequestPairingCodeAsync(
-                    session,
-                    _cts.Token);
+                string? pairingCode =
+                    await _authenticationService.RequestPairingCodeAsync(
+                        session,
+                        _cts.Token);
 
                 if (string.IsNullOrWhiteSpace(pairingCode))
                 {
                     _connectionManager.RemoveSession(sessionId);
-                    ErrorOccurred?.Invoke($"Client {sessionId} khÃ´ng cung cáº¥p mÃ£ ghÃ©p ná»‘i há»£p lá»‡.");
+                    ErrorOccurred?.Invoke(
+                        $"Client {sessionId} khÃ´ng cung cáº¥p mÃ£ ghÃ©p ná»‘i há»£p lá»‡.");
                     return;
                 }
 
                 _cts.Token.ThrowIfCancellationRequested();
-
                 client.SetPairingCode(pairingCode);
                 session.MarkPendingPairing();
                 ClientUpdated?.Invoke(client);
@@ -3399,20 +3492,25 @@ namespace Server.Application
             catch (Exception ex)
             {
                 _connectionManager.RemoveSession(sessionId);
-                ErrorOccurred?.Invoke($"KhÃ´ng nháº­n Ä‘Æ°á»£c mÃ£ tá»« Client {sessionId}: {ex.Message}");
+                ErrorOccurred?.Invoke(
+                    $"KhÃ´ng nháº­n Ä‘Æ°á»£c mÃ£ tá»« Client {sessionId}: {ex.Message}");
                 return;
             }
 
             try
             {
-                await SendCommandAsync(sessionId, CommandType.GET_INFO, _cts.Token);
+                await SendCommandAsync(
+                    sessionId,
+                    CommandType.GET_INFO,
+                    _cts.Token);
             }
             catch (OperationCanceledException)
             {
             }
             catch (Exception ex)
             {
-                ErrorOccurred?.Invoke($"KhÃ´ng láº¥y Ä‘Æ°á»£c thÃ´ng tin Client {sessionId}: {ex.Message}");
+                ErrorOccurred?.Invoke(
+                    $"KhÃ´ng láº¥y Ä‘Æ°á»£c thÃ´ng tin Client {sessionId}: {ex.Message}");
             }
         }
 
@@ -3511,16 +3609,6 @@ namespace Server.Application
             }
         }
 
-        private void OnScreenFrameReceived(string sessionId, ScreenFrame frame)
-        {
-            IClientSession? session = _connectionManager.GetSession(sessionId);
-            if (session == null || !session.IsConnected) return;
-            if (session.AuthStatus != AuthenticationStatus.Authenticated) return;
-
-            ScreenFrameReceived?.Invoke(sessionId, frame);
-        }
-
-        public IReadOnlyList<ClientListEntry> GetClientList() => _clientManager.GetClientList();
     }
 }
 
@@ -4024,7 +4112,6 @@ namespace Server.Infrastructure
         event Action<string, Response>? ResponseReceived;
         event Action<string, Command>? CommandReceived;
         event Action<string, Response>? ResponseSent;
-        event Action<string, ScreenFrame>? ScreenFrameReceived;
         Task WaitForSessionsAsync();
         Task<Response> SendCommandAsync(
             string sessionId,
@@ -4062,7 +4149,6 @@ namespace Server.Infrastructure
         public event Action<string, Response>? ResponseReceived;
         public event Action<string, Command>? CommandReceived;
         public event Action<string, Response>? ResponseSent;
-        public event Action<string, ScreenFrame>? ScreenFrameReceived;
         public TcpServer(
             int port,
             IConnectionManager connectionManager,
@@ -4237,12 +4323,6 @@ namespace Server.Infrastructure
             protocol.ResponseReceived += response => ResponseReceived?.Invoke(session.SessionId, response);
             protocol.CommandReceived += command => CommandReceived?.Invoke(session.SessionId, command);
             protocol.ResponseSent += response => ResponseSent?.Invoke(session.SessionId, response);
-            protocol.ScreenFrameReceived += frame =>
-            {
-                ScreenFrameReceived?.Invoke(
-                    session.SessionId,
-                    frame);
-            };
             return protocol;
         }
         public async Task WaitForSessionsAsync()
@@ -4345,6 +4425,268 @@ namespace Server.Infrastructure
         public void Dispose() => Stop();
     }
 }
+
+==================== E:\Semester 05\PBL4\Server\Infrastructure\UdpScreenReceiver.cs ====================
+using System.Collections.Concurrent;
+using System.Net;
+using System.Net.Sockets;
+using Shared.Models;
+using Shared.Protocol;
+
+namespace Server.Infrastructure
+{
+    public sealed class UdpScreenReceiver
+    {
+        private const int DefaultPort = 5002;
+        private const int MaxFrameLength = 512 * 1024;
+        private static readonly TimeSpan FrameTimeout = TimeSpan.FromMilliseconds(200);
+        private static readonly TimeSpan CleanupInterval = TimeSpan.FromMilliseconds(50);
+
+        private readonly int _port;
+        private readonly IConnectionManager _connectionManager;
+        private readonly ConcurrentDictionary<FrameKey, FrameAssembly> _frames = new();
+        private readonly CancellationTokenSource _stopCts = new();
+
+        public event Action<string, byte[]>? FrameReceived;
+
+        public UdpScreenReceiver(
+            IConnectionManager connectionManager,
+            int port = DefaultPort)
+        {
+            _connectionManager = connectionManager
+                ?? throw new ArgumentNullException(nameof(connectionManager));
+            _port = port;
+        }
+
+        public async Task StartAsync(CancellationToken cancellationToken = default)
+        {
+            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(
+                cancellationToken,
+                _stopCts.Token);
+            CancellationToken runToken = linkedCts.Token;
+
+            using var udp = new UdpClient(_port);
+            Console.WriteLine($"[UdpScreenReceiver] Äang láº¯ng nghe cá»•ng {_port}.");
+
+            Task cleanupTask = CleanupLoopAsync(runToken);
+
+            try
+            {
+                while (!runToken.IsCancellationRequested)
+                {
+                    UdpReceiveResult received =
+                        await udp.ReceiveAsync(runToken);
+
+                    ProcessPacket(received.RemoteEndPoint, received.Buffer);
+                }
+            }
+            catch (OperationCanceledException) when (runToken.IsCancellationRequested)
+            {
+            }
+            catch (ObjectDisposedException) when (runToken.IsCancellationRequested)
+            {
+            }
+            finally
+            {
+                linkedCts.Cancel();
+                try
+                {
+                    await cleanupTask;
+                }
+                catch (OperationCanceledException) when (runToken.IsCancellationRequested)
+                {
+                }
+
+                _frames.Clear();
+                Console.WriteLine("[UdpScreenReceiver] ÄÃ£ dá»«ng.");
+            }
+        }
+
+        public void Stop()
+        {
+            _stopCts.Cancel();
+        }
+
+        private void ProcessPacket(IPEndPoint remoteEndPoint, byte[] packet)
+        {
+            if (!UdpScreenPacket.TryParse(packet, out UdpScreenPacket.Header header) ||
+                header.FrameLength > MaxFrameLength)
+            {
+                return;
+            }
+
+            string? sessionId = FindAuthenticatedSession(remoteEndPoint.Address);
+            if (sessionId == null)
+            {
+                return;
+            }
+
+            var key = new FrameKey(remoteEndPoint.ToString(), header.FrameId);
+            FrameAssembly assembly = _frames.GetOrAdd(
+                key,
+                _ => new FrameAssembly(header));
+
+            byte[]? completedFrame = null;
+            lock (assembly.SyncRoot)
+            {
+                if (!assembly.Matches(header) ||
+                    assembly.IsExpired(DateTime.UtcNow) ||
+                    assembly.Chunks[header.ChunkIndex] != null)
+                {
+                    if (assembly.IsExpired(DateTime.UtcNow))
+                    {
+                        _frames.TryRemove(key, out _);
+                    }
+
+                    return;
+                }
+
+                int payloadLength = packet.Length - UdpScreenPacket.HeaderSize;
+                byte[] payload = new byte[payloadLength];
+                Buffer.BlockCopy(
+                    packet,
+                    UdpScreenPacket.HeaderSize,
+                    payload,
+                    0,
+                    payloadLength);
+
+                assembly.Chunks[header.ChunkIndex] = payload;
+                assembly.ReceivedChunks++;
+                assembly.ReceivedBytes += payloadLength;
+
+                if (assembly.ReceivedChunks == header.TotalChunks)
+                {
+                    if (assembly.ReceivedBytes != header.FrameLength)
+                    {
+                        _frames.TryRemove(key, out _);
+                        return;
+                    }
+
+                    completedFrame = new byte[assembly.FrameLength];
+                    int offset = 0;
+                    foreach (byte[] chunk in assembly.Chunks)
+                    {
+                        Buffer.BlockCopy(
+                            chunk,
+                            0,
+                            completedFrame,
+                            offset,
+                            chunk.Length);
+                        offset += chunk.Length;
+                    }
+
+                    _frames.TryRemove(key, out _);
+                }
+            }
+
+            if (completedFrame != null)
+            {
+                DropOlderIncompleteFrames(remoteEndPoint, header.FrameId);
+                FrameReceived?.Invoke(sessionId, completedFrame);
+            }
+        }
+
+        private string? FindAuthenticatedSession(IPAddress sourceAddress)
+        {
+            foreach (IClientSession session in _connectionManager.GetSessions())
+            {
+                if (session.AuthStatus != AuthenticationStatus.Authenticated ||
+                    !session.IsConnected)
+                {
+                    continue;
+                }
+
+                if (TryGetAddress(session.RemoteEndPoint, out IPAddress? sessionAddress) &&
+                    sessionAddress.Equals(sourceAddress))
+                {
+                    return session.SessionId;
+                }
+            }
+
+            return null;
+        }
+
+        private async Task CleanupLoopAsync(CancellationToken cancellationToken)
+        {
+            using var timer = new PeriodicTimer(CleanupInterval);
+
+            while (await timer.WaitForNextTickAsync(cancellationToken))
+            {
+                DateTime cutoff = DateTime.UtcNow - FrameTimeout;
+                foreach (KeyValuePair<FrameKey, FrameAssembly> pair in _frames)
+                {
+                    if (pair.Value.CreatedAt < cutoff)
+                    {
+                        _frames.TryRemove(pair.Key, out _);
+                    }
+                }
+            }
+        }
+
+        private void DropOlderIncompleteFrames(
+            IPEndPoint remoteEndPoint,
+            uint completedFrameId)
+        {
+            string endpoint = remoteEndPoint.ToString();
+            foreach (KeyValuePair<FrameKey, FrameAssembly> pair in _frames)
+            {
+                if (pair.Key.RemoteEndPoint == endpoint &&
+                    pair.Key.FrameId < completedFrameId)
+                {
+                    _frames.TryRemove(pair.Key, out _);
+                }
+            }
+        }
+
+        private static bool TryGetAddress(
+            string remoteEndPoint,
+            out IPAddress? address)
+        {
+            address = null;
+            int separator = remoteEndPoint.LastIndexOf(':');
+            string value = separator > 0
+                ? remoteEndPoint[..separator]
+                : remoteEndPoint;
+
+            if (value.StartsWith('[') && value.EndsWith(']'))
+            {
+                value = value[1..^1];
+            }
+
+            return IPAddress.TryParse(value, out address);
+        }
+
+        private readonly record struct FrameKey(
+            string RemoteEndPoint,
+            uint FrameId);
+
+        private sealed class FrameAssembly
+        {
+            public readonly object SyncRoot = new();
+            public readonly byte[][] Chunks;
+            public readonly DateTime CreatedAt = DateTime.UtcNow;
+            public readonly int FrameLength;
+            public readonly ushort TotalChunks;
+            public int ReceivedChunks;
+            public int ReceivedBytes;
+
+            public FrameAssembly(UdpScreenPacket.Header header)
+            {
+                FrameLength = header.FrameLength;
+                TotalChunks = header.TotalChunks;
+                Chunks = new byte[TotalChunks][];
+            }
+
+            public bool Matches(UdpScreenPacket.Header header) =>
+                FrameLength == header.FrameLength &&
+                TotalChunks == header.TotalChunks;
+
+            public bool IsExpired(DateTime now) =>
+                now - CreatedAt > FrameTimeout;
+        }
+    }
+}
+
 
 ==================== E:\Semester 05\PBL4\Server\Presentation\MainWindow.xaml ====================
 <Window x:Class="Server.Presentation.MainWindow"
@@ -4677,7 +5019,7 @@ namespace Server.Presentation
                     AppendLog("KhÃ´ng thá»ƒ khá»Ÿi Ä‘á»™ng Server: " + message);
                 });
             };
-            _management.ScreenFrameReceived += (sessionId, frame) =>
+            _management.ScreenFrameReceived += (sessionId, jpegBytes) =>
             {
                 if (!_pendingFrameUpdates.TryAdd(sessionId, 0))
                 {
@@ -4700,7 +5042,7 @@ namespace Server.Presentation
                             sessionId,
                             out var window))
                         {
-                            window.UpdateFrame(frame.ImageData);
+                            window.UpdateFrame(jpegBytes);
                         }
                     }
                     catch (Exception ex)
@@ -5447,18 +5789,33 @@ namespace Server.Presentation
         }
         public void UpdateFrame(byte[] jpegBytes)
         {
-            using var stream = new MemoryStream(jpegBytes);
+            if (Dispatcher.HasShutdownStarted ||
+                Dispatcher.HasShutdownFinished)
+            {
+                return;
+            }
 
-            var bitmap = new BitmapImage();
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                if (!IsVisible ||
+                    Dispatcher.HasShutdownStarted ||
+                    Dispatcher.HasShutdownFinished)
+                {
+                    return;
+                }
 
-            bitmap.BeginInit();
-            bitmap.CacheOption = BitmapCacheOption.OnLoad;
-            bitmap.DecodePixelWidth = 1600;
-            bitmap.StreamSource = stream;
-            bitmap.EndInit();
-            bitmap.Freeze();
+                using var stream = new MemoryStream(jpegBytes);
+                var bitmap = new BitmapImage();
 
-            _image.Source = bitmap;
+                bitmap.BeginInit();
+                bitmap.CacheOption = BitmapCacheOption.OnLoad;
+                bitmap.DecodePixelWidth = 1600;
+                bitmap.StreamSource = stream;
+                bitmap.EndInit();
+                bitmap.Freeze();
+
+                _image.Source = bitmap;
+            }));
         }
         private bool TryGetImagePosition(Point point,out double xRatio, out double yRatio, bool clampToImage = false)
         {
@@ -6113,7 +6470,6 @@ namespace Shared.Models
     {
         public const string Command = "command";
         public const string Response = "response";
-        public const string ScreenFrame = "screen_frame";
     }
 
     public class ProtocolEnvelope
@@ -6123,8 +6479,6 @@ namespace Shared.Models
         public Command? Command { get; set; }
 
         public Response? Response { get; set; }
-
-        public ScreenFrame? ScreenFrame { get; set; }
     }
 }
 
@@ -6168,22 +6522,6 @@ namespace Shared.Models
 }
 
 
-==================== E:\Semester 05\PBL4\Shared\Models\ScreenFrame.cs ====================
-using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Text;
-using System.Threading.Tasks;
-
-namespace Shared.Models
-{
-    public sealed class ScreenFrame
-    {
-        public byte[] ImageData { get; set; }
-            = Array.Empty<byte>();
-    }
-}
-
 ==================== E:\Semester 05\PBL4\Shared\Network\IDataReceiver.cs ====================
 using System.IO;
 using System.Threading;
@@ -6214,25 +6552,6 @@ namespace Shared.Network
     }
 }
 
-
-==================== E:\Semester 05\PBL4\Shared\Network\IScreenFrameSender.cs ====================
-using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Text;
-using System.Threading.Tasks;
-
-using Shared.Models;
-
-namespace Shared.Network
-{
-    public interface IScreenFrameSender
-    {
-        Task SendAsync(
-            ScreenFrame frame,
-            CancellationToken cancellationToken);
-    }
-}
 
 ==================== E:\Semester 05\PBL4\Shared\Protocol\CommandAuthorization.cs ====================
 using System;
@@ -6608,7 +6927,7 @@ namespace Shared.Protocol
                 {
                     throw new ProtocolValidationException("Envelope command thiáº¿u ná»™i dung.");
                 }
-                if (envelope.Response != null || envelope.ScreenFrame != null)
+                if (envelope.Response != null)
                 {
                     throw new ProtocolValidationException(
                         "Envelope command khÃ´ng Ä‘Æ°á»£c kÃ¨m ná»™i dung khÃ¡c.");
@@ -6625,7 +6944,7 @@ namespace Shared.Protocol
                     throw new ProtocolValidationException("Envelope response thiáº¿u ná»™i dung.");
                 }
 
-                if (envelope.Command != null || envelope.ScreenFrame != null)
+                if (envelope.Command != null)
                 {
                     throw new ProtocolValidationException(
                         "Envelope response khÃ´ng Ä‘Æ°á»£c kÃ¨m ná»™i dung khÃ¡c.");
@@ -6634,25 +6953,6 @@ namespace Shared.Protocol
                 ValidateResponse(envelope.Response);
                 return;
             }
-            if (envelope.Kind == ProtocolMessageKinds.ScreenFrame)
-            {
-                if (envelope.ScreenFrame == null)
-                {
-                    throw new ProtocolValidationException(
-                        "Envelope áº£nh thiáº¿u ná»™i dung.");
-                }
-
-                if (envelope.Command != null || envelope.Response != null)
-                {
-                    throw new ProtocolValidationException(
-                        "Envelope áº£nh khÃ´ng Ä‘Æ°á»£c kÃ¨m command hoáº·c response.");
-                }
-
-                ValidateScreenFrame(envelope.ScreenFrame);
-
-                return;
-            }
-
             throw new ProtocolValidationException($"Kind khÃ´ng há»£p lá»‡: {envelope.Kind}.");
         }
 
@@ -6704,22 +7004,6 @@ namespace Shared.Protocol
             if (data != null && data.Length > MaxDataLength)
             {
                 throw new ProtocolValidationException("TrÆ°á»ng Data vÆ°á»£t giá»›i háº¡n.");
-            }
-        }
-        public void ValidateScreenFrame(ScreenFrame frame)
-        {
-            if (frame.ImageData == null || frame.ImageData.Length == 0)
-            {
-                throw new ProtocolValidationException(
-                    "áº¢nh khÃ´ng Ä‘Æ°á»£c rá»—ng.");
-            }
-
-            const int maxImageSize = 512 * 1024;
-
-            if (frame.ImageData.Length > maxImageSize)
-            {
-                throw new ProtocolValidationException(
-                    "áº¢nh vÆ°á»£t giá»›i háº¡n 512 KiB.");
             }
         }
     }
@@ -6803,7 +7087,6 @@ namespace Shared.Protocol
         public event Action<Command>? CommandReceived;
         public event Action<Response>? ResponseReceived;
         public event Action<Response>? ResponseSent;
-        public event Action<ScreenFrame>? ScreenFrameReceived;
         public ProtocolSession(
             IDataSender sender,
             Stream stream,
@@ -6921,10 +7204,6 @@ namespace Shared.Protocol
                     {
                         HandleInboundResponse(envelope.Response);
                     }
-                    else if (envelope.Kind == ProtocolMessageKinds.ScreenFrame && envelope.ScreenFrame != null)
-                    {
-                        ScreenFrameReceived?.Invoke(envelope.ScreenFrame);
-                    }
                 }
             }
             catch (OperationCanceledException)
@@ -7027,22 +7306,6 @@ namespace Shared.Protocol
                 command.Type,
                 AuthStatus);
         }
-        public async Task SendScreenFrameAsync( ScreenFrame frame,CancellationToken cancellationToken = default)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-
-            var envelope = new ProtocolEnvelope
-            {
-                Kind = ProtocolMessageKinds.ScreenFrame,
-                ScreenFrame = frame
-            };
-
-            _validator.ValidateEnvelope(envelope);
-
-            await WriteEnvelopeAsync(
-                envelope,
-                cancellationToken);
-        }
     }
 }
 
@@ -7060,61 +7323,135 @@ namespace Shared.Protocol
 }
 
 
-==================== E:\Semester 05\PBL4\Shared\Protocol\ScreenFrameSender.cs ====================
-using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Text;
-using System.Threading.Tasks;
-
-using Shared.Models;
-using Shared.Network;
+==================== E:\Semester 05\PBL4\Shared\Protocol\UdpScreenPacket.cs ====================
+using System.Buffers.Binary;
 
 namespace Shared.Protocol
 {
-    public sealed class ScreenFrameSender : IScreenFrameSender
+    public static class UdpScreenPacket
     {
-        private readonly IDataSender _sender;
+        public const int HeaderSize = 12;
+        public const int MaxPayloadSize = 1200;
 
-        private readonly IMessageSerializer _serializer =
-            new MessageSerializer();
+        public readonly record struct Header(
+            uint FrameId,
+            int FrameLength,
+            ushort ChunkIndex,
+            ushort TotalChunks);
 
-        private readonly IMessageFramer _framer =
-            new MessageFramer();
-
-        private readonly IMessageValidator _validator =
-            new MessageValidator();
-
-        public ScreenFrameSender(IDataSender sender)
+        public static IReadOnlyList<byte[]> SplitFrame(
+            uint frameId,
+            byte[] jpegBytes)
         {
-            _sender = sender;
+            ArgumentNullException.ThrowIfNull(jpegBytes);
+
+            if (jpegBytes.Length == 0)
+            {
+                throw new ArgumentException(
+                    "JPEG frame khÃ´ng Ä‘Æ°á»£c rá»—ng.",
+                    nameof(jpegBytes));
+            }
+
+            int totalChunks =
+                (jpegBytes.Length + MaxPayloadSize - 1) / MaxPayloadSize;
+
+            if (totalChunks > ushort.MaxValue)
+            {
+                throw new ArgumentException(
+                    "JPEG frame vÆ°á»£t quÃ¡ sá»‘ chunk tá»‘i Ä‘a.",
+                    nameof(jpegBytes));
+            }
+
+            var packets = new List<byte[]>(totalChunks);
+
+            for (int chunkIndex = 0; chunkIndex < totalChunks; chunkIndex++)
+            {
+                int offset = chunkIndex * MaxPayloadSize;
+                int payloadLength = Math.Min(
+                    MaxPayloadSize,
+                    jpegBytes.Length - offset);
+
+                byte[] packet = new byte[HeaderSize + payloadLength];
+                Span<byte> header = packet.AsSpan(0, HeaderSize);
+
+                BinaryPrimitives.WriteUInt32LittleEndian(
+                    header[0..4],
+                    frameId);
+                BinaryPrimitives.WriteInt32LittleEndian(
+                    header[4..8],
+                    jpegBytes.Length);
+                BinaryPrimitives.WriteUInt16LittleEndian(
+                    header[8..10],
+                    (ushort)chunkIndex);
+                BinaryPrimitives.WriteUInt16LittleEndian(
+                    header[10..12],
+                    (ushort)totalChunks);
+
+                jpegBytes.AsSpan(offset, payloadLength)
+                    .CopyTo(packet.AsSpan(HeaderSize));
+
+                packets.Add(packet);
+            }
+
+            return packets;
         }
 
-        public async Task SendAsync(
-            ScreenFrame frame,
-            CancellationToken cancellationToken)
+        public static bool TryParse(
+            ReadOnlySpan<byte> packet,
+            out Header header)
         {
-            cancellationToken.ThrowIfCancellationRequested();
+            header = default;
 
-            var envelope = new ProtocolEnvelope
+            if (packet.Length < HeaderSize)
             {
-                Kind = ProtocolMessageKinds.ScreenFrame,
-                ScreenFrame = frame
-            };
+                return false;
+            }
 
-            _validator.ValidateEnvelope(envelope);
+            uint frameId = BinaryPrimitives.ReadUInt32LittleEndian(
+                packet[0..4]);
+            int frameLength = BinaryPrimitives.ReadInt32LittleEndian(
+                packet[4..8]);
+            ushort chunkIndex = BinaryPrimitives.ReadUInt16LittleEndian(
+                packet[8..10]);
+            ushort totalChunks = BinaryPrimitives.ReadUInt16LittleEndian(
+                packet[10..12]);
 
-            byte[] payload =
-                _serializer.SerializeEnvelope(envelope);
+            if (frameLength <= 0 ||
+                totalChunks == 0 ||
+                chunkIndex >= totalChunks)
+            {
+                return false;
+            }
 
-            byte[] packet = _framer.Frame(payload);
+            int payloadLength = packet.Length - HeaderSize;
+            if (payloadLength <= 0 || payloadLength > MaxPayloadSize)
+            {
+                return false;
+            }
 
-            await _sender.SendAsync(
-                packet,
-                cancellationToken);
+            int expectedChunks =
+                (frameLength + MaxPayloadSize - 1) / MaxPayloadSize;
+
+            if (expectedChunks != totalChunks ||
+                (chunkIndex < totalChunks - 1 &&
+                    payloadLength != MaxPayloadSize) ||
+                (chunkIndex == totalChunks - 1 &&
+                    payloadLength != frameLength -
+                        (MaxPayloadSize * (totalChunks - 1))))
+            {
+                return false;
+            }
+
+            header = new Header(
+                frameId,
+                frameLength,
+                chunkIndex,
+                totalChunks);
+            return true;
         }
     }
 }
+
 
 ==================== E:\Semester 05\PBL4\Shared\Security\AuthenticationProof.cs ====================
 using System;

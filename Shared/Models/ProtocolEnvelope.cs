@@ -4,7 +4,6 @@ namespace Shared.Models
     {
         public const string Command = "command";
         public const string Response = "response";
-        public const string ScreenFrame = "screen_frame";
     }
 
     public class ProtocolEnvelope
@@ -14,7 +13,5 @@ namespace Shared.Models
         public Command? Command { get; set; }
 
         public Response? Response { get; set; }
-
-        public ScreenFrame? ScreenFrame { get; set; }
     }
 }

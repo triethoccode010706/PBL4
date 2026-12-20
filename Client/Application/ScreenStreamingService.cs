@@ -102,6 +102,8 @@ namespace Client.Application
 
         private async Task StreamAsync(CancellationToken cancellationToken,CancellationToken sessionToken)
         {
+            using var udp = new UdpClient();
+
             try
             {
                 while (true)
@@ -132,7 +134,6 @@ namespace Client.Application
                     IReadOnlyList<byte[]> packets =
                         UdpScreenPacket.SplitFrame(frameId, image);
 
-                    using var udp = new UdpClient();
                     foreach (byte[] packet in packets)
                     {
                         sendDeadline.Token.ThrowIfCancellationRequested();

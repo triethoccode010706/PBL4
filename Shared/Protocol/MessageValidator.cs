@@ -17,7 +17,7 @@ namespace Shared.Protocol
                 {
                     throw new ProtocolValidationException("Envelope command thiếu nội dung.");
                 }
-                if (envelope.Response != null || envelope.ScreenFrame != null)
+                if (envelope.Response != null)
                 {
                     throw new ProtocolValidationException(
                         "Envelope command không được kèm nội dung khác.");
@@ -34,7 +34,7 @@ namespace Shared.Protocol
                     throw new ProtocolValidationException("Envelope response thiếu nội dung.");
                 }
 
-                if (envelope.Command != null || envelope.ScreenFrame != null)
+                if (envelope.Command != null)
                 {
                     throw new ProtocolValidationException(
                         "Envelope response không được kèm nội dung khác.");
@@ -43,25 +43,6 @@ namespace Shared.Protocol
                 ValidateResponse(envelope.Response);
                 return;
             }
-            if (envelope.Kind == ProtocolMessageKinds.ScreenFrame)
-            {
-                if (envelope.ScreenFrame == null)
-                {
-                    throw new ProtocolValidationException(
-                        "Envelope ảnh thiếu nội dung.");
-                }
-
-                if (envelope.Command != null || envelope.Response != null)
-                {
-                    throw new ProtocolValidationException(
-                        "Envelope ảnh không được kèm command hoặc response.");
-                }
-
-                ValidateScreenFrame(envelope.ScreenFrame);
-
-                return;
-            }
-
             throw new ProtocolValidationException($"Kind không hợp lệ: {envelope.Kind}.");
         }
 
@@ -113,22 +94,6 @@ namespace Shared.Protocol
             if (data != null && data.Length > MaxDataLength)
             {
                 throw new ProtocolValidationException("Trường Data vượt giới hạn.");
-            }
-        }
-        public void ValidateScreenFrame(ScreenFrame frame)
-        {
-            if (frame.ImageData == null || frame.ImageData.Length == 0)
-            {
-                throw new ProtocolValidationException(
-                    "Ảnh không được rỗng.");
-            }
-
-            const int maxImageSize = 512 * 1024;
-
-            if (frame.ImageData.Length > maxImageSize)
-            {
-                throw new ProtocolValidationException(
-                    "Ảnh vượt giới hạn 512 KiB.");
             }
         }
     }
