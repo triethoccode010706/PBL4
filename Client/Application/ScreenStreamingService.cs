@@ -7,7 +7,7 @@ namespace Client.Application
     public sealed class ScreenStreamingService : IScreenStreamingService
     {
         private readonly IScreenCapture _capture;
-        private readonly string _serverIp;
+        private string _serverIp;
         private readonly int _serverPort;
 
         private readonly SemaphoreSlim _lifecycleLock = new(1, 1);
@@ -28,6 +28,18 @@ namespace Client.Application
                     nameof(serverIp))
                 : serverIp;
             _serverPort = serverPort;
+        }
+
+        public void ConfigureServerEndpoint(string serverIp)
+        {
+            if (string.IsNullOrWhiteSpace(serverIp))
+            {
+                throw new ArgumentException(
+                    "Địa chỉ Server không được rỗng.",
+                    nameof(serverIp));
+            }
+
+            _serverIp = serverIp.Trim();
         }
 
         public async Task StartAsync(CancellationToken sessionToken)

@@ -80,6 +80,8 @@ namespace Client.Application
                         }
                     }
 
+                    _streaming.ConfigureServerEndpoint(targetIp);
+
                     StateChanged?.Invoke(ClientConnectionState.Connecting, $"Đang kết nối tới {targetIp}:{targetPort}...");
 
                     var dispatcher = ClientDispatcherFactory.Create(

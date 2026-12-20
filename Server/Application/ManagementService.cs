@@ -179,8 +179,10 @@ namespace Server.Application
 
                 _discoveryResponder.Stop();
                 _server.Stop();
+                _screenReceiver.Stop();
 
                 if (serverTask != null) { try { await serverTask; } catch { } }
+                if (screenReceiverTask != null) { try { await screenReceiverTask; } catch { } }
                 try { await _server.WaitForSessionsAsync(); } catch { }
                 if (heartbeatTask != null) { try { await heartbeatTask; } catch { } }
                 if (timeoutTask != null) { try { await timeoutTask; } catch { } }
@@ -217,48 +219,67 @@ namespace Server.Application
                 return (false, "Máy trạm đã ngắt kết nối.", null);
             }
 
-                _server.Stop();
-                _screenReceiver.Stop();
+            if (session.AuthStatus != AuthenticationStatus.Authenticated)
+            {
+                session.MarkAuthenticated();
+            }
 
-                try
-                {
-                    if (serverTask != null)
-                    {
-                        await serverTask;
-                    }
-                }
-                catch (Exception)
-                {
-                    // Tiếp tục dọn dẹp các tác vụ khác.
-                }
+            targetClient.MarkPaired();
+            ClientUpdated?.Invoke(targetClient);
 
-                try
-                {
-                    if (screenReceiverTask != null)
-                    {
-                        await screenReceiverTask;
-                    }
-                }
-                catch (Exception)
-                {
-                    // UDP screen receiver đã dừng.
-                }
+            await SendCommandAsync(
+                targetClient.SessionId,
+                CommandType.PAIR_APPROVED,
+                cancellationToken);
 
             try
             {
-                string? pairingCode = await _authenticationService.RequestPairingCodeAsync(
-                    session,
-                    _cts.Token);
+                await SendCommandAsync(targetClient.SessionId, CommandType.GET_INFO, _cts.Token);
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch (Exception ex)
+            {
+                ErrorOccurred?.Invoke($"Không lấy được thông tin Client {targetClient.SessionId}: {ex.Message}");
+            }
+
+            return (
+                true,
+                $"Đã ghép nối thành công với {targetClient.MachineName}!",
+                targetClient.SessionId);
+        }
+
+        public IReadOnlyList<ClientListEntry> GetClientList()
+        {
+            return _clientManager.GetClientList();
+        }
+
+        private async Task LoadInitialInfoAsync(string sessionId)
+        {
+            IClientSession? session = _connectionManager.GetSession(sessionId);
+            ConnectedClient? client = _clientManager.GetClient(sessionId);
+            if (session == null || client == null)
+            {
+                return;
+            }
+
+            try
+            {
+                string? pairingCode =
+                    await _authenticationService.RequestPairingCodeAsync(
+                        session,
+                        _cts.Token);
 
                 if (string.IsNullOrWhiteSpace(pairingCode))
                 {
                     _connectionManager.RemoveSession(sessionId);
-                    ErrorOccurred?.Invoke($"Client {sessionId} không cung cấp mã ghép nối hợp lệ.");
+                    ErrorOccurred?.Invoke(
+                        $"Client {sessionId} không cung cấp mã ghép nối hợp lệ.");
                     return;
                 }
 
                 _cts.Token.ThrowIfCancellationRequested();
-
                 client.SetPairingCode(pairingCode);
                 session.MarkPendingPairing();
                 ClientUpdated?.Invoke(client);
@@ -271,20 +292,25 @@ namespace Server.Application
             catch (Exception ex)
             {
                 _connectionManager.RemoveSession(sessionId);
-                ErrorOccurred?.Invoke($"Không nhận được mã từ Client {sessionId}: {ex.Message}");
+                ErrorOccurred?.Invoke(
+                    $"Không nhận được mã từ Client {sessionId}: {ex.Message}");
                 return;
             }
 
             try
             {
-                await SendCommandAsync(sessionId, CommandType.GET_INFO, _cts.Token);
+                await SendCommandAsync(
+                    sessionId,
+                    CommandType.GET_INFO,
+                    _cts.Token);
             }
             catch (OperationCanceledException)
             {
             }
             catch (Exception ex)
             {
-                ErrorOccurred?.Invoke($"Không lấy được thông tin Client {sessionId}: {ex.Message}");
+                ErrorOccurred?.Invoke(
+                    $"Không lấy được thông tin Client {sessionId}: {ex.Message}");
             }
         }
 
@@ -380,9 +406,6 @@ namespace Server.Application
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
-                ErrorOccurred?.Invoke(
-                    $"Không lấy được thông tin Client {sessionId}: "
-                    + ex.Message);
             }
         }
 
