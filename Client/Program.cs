@@ -3,8 +3,6 @@ using Client.Application;
 using Client.Domain;
 using Client.Infrastructure;
 using Client.Presentation;
-using Shared.Network;
-using Shared.Protocol;
 
 class Program
 {
@@ -18,8 +16,8 @@ class Program
         ITcpClient tcpClient = new TcpClientService();
         IServerDiscoverer discoverer = new UdpServerDiscoverer(discoveryPort: 5001);
         IScreenCapture screenCapture = new ScreenCaptureService();
-        IScreenFrameSender frameSender = new ScreenFrameSender(tcpClient);
-        IScreenStreamingService streaming = new ScreenStreamingService(screenCapture, frameSender);
+        IScreenStreamingService streaming =
+            new ScreenStreamingService(screenCapture, "127.0.0.1");
         IMouseController mouseController = new MouseController();
         IKeyboardController keyboardController = new KeyboardController();
         Guid clientId = ClientIdentityStore.LoadOrCreate();

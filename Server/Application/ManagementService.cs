@@ -14,6 +14,7 @@ namespace Server.Application
         private readonly IHeartbeatService _heartbeatService;
         private readonly IClientManager _clientManager;
         private readonly IAuthenticationService _authenticationService;
+        private readonly UdpScreenReceiver _screenReceiver;
 
         private readonly object _initialInfoLock = new();
         private readonly List<Task> _initialInfoTasks = new();
@@ -30,7 +31,7 @@ namespace Server.Application
         public event Action<string>? ErrorOccurred;
         public event Action? ServerStarted;
         public event Action<string>? ServerStartFailed;
-        public event Action<string, ScreenFrame>? ScreenFrameReceived;
+        public event Action<string, byte[]>? ScreenFrameReceived;
 
         public ManagementService(
             IServer server,
@@ -46,6 +47,7 @@ namespace Server.Application
             _clientManager = clientManager;
             _heartbeatService = heartbeatService;
             _authenticationService = authenticationService;
+            _screenReceiver = new UdpScreenReceiver(connectionManager);
 
             _connectionManager.SessionAdded += session =>
             {
@@ -78,10 +80,25 @@ namespace Server.Application
                 }
             };
 
-            _server.CommandSent += (sessionId, command) => CommandSent?.Invoke(sessionId, command);
-            _server.ResponseReceived += (sessionId, response) => ResponseReceived?.Invoke(sessionId, response);
-            _clientManager.ClientUpdated += client => ClientUpdated?.Invoke(client);
-            _server.ScreenFrameReceived += OnScreenFrameReceived;
+            _server.CommandSent += (sessionId, command) =>
+            {
+                CommandSent?.Invoke(sessionId, command);
+            };
+
+            _server.ResponseReceived += (sessionId, response) =>
+            {
+                ResponseReceived?.Invoke(sessionId, response);
+            };
+
+            _clientManager.ClientUpdated += client =>
+            {
+                ClientUpdated?.Invoke(client);
+            };
+
+            _screenReceiver.FrameReceived += (sessionId, jpegBytes) =>
+            {
+                ScreenFrameReceived?.Invoke(sessionId, jpegBytes);
+            };
         }
 
         public void Start()
@@ -99,6 +116,7 @@ namespace Server.Application
 
             _discoveryResponder.Stop();
             _server.Stop();
+            _screenReceiver.Stop();
         }
 
         public async Task StopAsync()
@@ -112,6 +130,8 @@ namespace Server.Application
             Task? serverTask = null;
             Task? heartbeatTask = null;
             Task? timeoutTask = null;
+            Task? screenReceiverTask = null;
+
             bool serverStarted = false;
 
             try
@@ -127,10 +147,21 @@ namespace Server.Application
                 serverStarted = true;
                 ServerStarted?.Invoke();
 
-                heartbeatTask = _heartbeatService.RunAsync(_cts.Token);
-                timeoutTask = CheckTimeoutsAsync(_cts.Token);
+                screenReceiverTask =
+                    _screenReceiver.StartAsync(_cts.Token);
 
-                Task completedTask = await Task.WhenAny(serverTask, heartbeatTask, timeoutTask);
+                heartbeatTask =
+                    _heartbeatService.RunAsync(_cts.Token);
+
+                timeoutTask =
+                    CheckTimeoutsAsync(_cts.Token);
+
+                Task completedTask = await Task.WhenAny(
+                    serverTask,
+                    heartbeatTask,
+                    timeoutTask,
+                    screenReceiverTask);
+
                 await completedTask;
             }
             catch (OperationCanceledException) when (_cts.IsCancellationRequested)
@@ -148,8 +179,10 @@ namespace Server.Application
 
                 _discoveryResponder.Stop();
                 _server.Stop();
+                _screenReceiver.Stop();
 
                 if (serverTask != null) { try { await serverTask; } catch { } }
+                if (screenReceiverTask != null) { try { await screenReceiverTask; } catch { } }
                 try { await _server.WaitForSessionsAsync(); } catch { }
                 if (heartbeatTask != null) { try { await heartbeatTask; } catch { } }
                 if (timeoutTask != null) { try { await timeoutTask; } catch { } }
@@ -194,32 +227,59 @@ namespace Server.Application
             targetClient.MarkPaired();
             ClientUpdated?.Invoke(targetClient);
 
-            await SendCommandAsync(targetClient.SessionId, CommandType.PAIR_APPROVED, cancellationToken);
+            await SendCommandAsync(
+                targetClient.SessionId,
+                CommandType.PAIR_APPROVED,
+                cancellationToken);
 
-            return (true, $"Đã ghép nối thành công với {targetClient.MachineName}!", targetClient.SessionId);
+            try
+            {
+                await SendCommandAsync(targetClient.SessionId, CommandType.GET_INFO, _cts.Token);
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch (Exception ex)
+            {
+                ErrorOccurred?.Invoke($"Không lấy được thông tin Client {targetClient.SessionId}: {ex.Message}");
+            }
+
+            return (
+                true,
+                $"Đã ghép nối thành công với {targetClient.MachineName}!",
+                targetClient.SessionId);
+        }
+
+        public IReadOnlyList<ClientListEntry> GetClientList()
+        {
+            return _clientManager.GetClientList();
         }
 
         private async Task LoadInitialInfoAsync(string sessionId)
         {
             IClientSession? session = _connectionManager.GetSession(sessionId);
             ConnectedClient? client = _clientManager.GetClient(sessionId);
-            if (session == null || client == null) return;
+            if (session == null || client == null)
+            {
+                return;
+            }
 
             try
             {
-                string? pairingCode = await _authenticationService.RequestPairingCodeAsync(
-                    session,
-                    _cts.Token);
+                string? pairingCode =
+                    await _authenticationService.RequestPairingCodeAsync(
+                        session,
+                        _cts.Token);
 
                 if (string.IsNullOrWhiteSpace(pairingCode))
                 {
                     _connectionManager.RemoveSession(sessionId);
-                    ErrorOccurred?.Invoke($"Client {sessionId} không cung cấp mã ghép nối hợp lệ.");
+                    ErrorOccurred?.Invoke(
+                        $"Client {sessionId} không cung cấp mã ghép nối hợp lệ.");
                     return;
                 }
 
                 _cts.Token.ThrowIfCancellationRequested();
-
                 client.SetPairingCode(pairingCode);
                 session.MarkPendingPairing();
                 ClientUpdated?.Invoke(client);
@@ -232,20 +292,25 @@ namespace Server.Application
             catch (Exception ex)
             {
                 _connectionManager.RemoveSession(sessionId);
-                ErrorOccurred?.Invoke($"Không nhận được mã từ Client {sessionId}: {ex.Message}");
+                ErrorOccurred?.Invoke(
+                    $"Không nhận được mã từ Client {sessionId}: {ex.Message}");
                 return;
             }
 
             try
             {
-                await SendCommandAsync(sessionId, CommandType.GET_INFO, _cts.Token);
+                await SendCommandAsync(
+                    sessionId,
+                    CommandType.GET_INFO,
+                    _cts.Token);
             }
             catch (OperationCanceledException)
             {
             }
             catch (Exception ex)
             {
-                ErrorOccurred?.Invoke($"Không lấy được thông tin Client {sessionId}: {ex.Message}");
+                ErrorOccurred?.Invoke(
+                    $"Không lấy được thông tin Client {sessionId}: {ex.Message}");
             }
         }
 
@@ -344,15 +409,5 @@ namespace Server.Application
             }
         }
 
-        private void OnScreenFrameReceived(string sessionId, ScreenFrame frame)
-        {
-            IClientSession? session = _connectionManager.GetSession(sessionId);
-            if (session == null || !session.IsConnected) return;
-            if (session.AuthStatus != AuthenticationStatus.Authenticated) return;
-
-            ScreenFrameReceived?.Invoke(sessionId, frame);
-        }
-
-        public IReadOnlyList<ClientListEntry> GetClientList() => _clientManager.GetClientList();
     }
 }

@@ -13,8 +13,7 @@ namespace Server.Application
         event Action<string>? ErrorOccurred;
         event Action? ServerStarted;
         event Action<string>? ServerStartFailed;
-        event Action<string, ScreenFrame>? ScreenFrameReceived;
-
+        event Action<string, byte[]>? ScreenFrameReceived;
         IReadOnlyList<ClientListEntry> GetClientList();
         Task StopAsync();
         void Start();
