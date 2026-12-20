@@ -182,5 +182,17 @@ namespace Server.Infrastructure
                 _protocol.MarkAuthenticated();
             }
         }
+        public void MarkPendingPairing()
+        {
+            lock (_sync)
+            {
+                if (!_isConnected || _protocol == null)
+                {
+                    throw new InvalidOperationException("Session đã ngắt kết nối.");
+                }
+
+                _protocol.MarkPendingPairing();
+            }
+        }
     }
 }
