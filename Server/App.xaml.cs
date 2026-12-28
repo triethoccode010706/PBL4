@@ -25,6 +25,7 @@ namespace Server
             var clientManager = new ClientManager();
             IHeartbeatService heartbeatService = new HeartbeatService(connectionManager, clientManager);
             IAuthenticationService authenticationService = new AuthenticationService();
+            IScreenReceiver screenReceiver = new UdpScreenReceiver(connectionManager);
 
             _management = new ManagementService(
                 server,
@@ -32,7 +33,8 @@ namespace Server
                 connectionManager,
                 clientManager,
                 heartbeatService,
-                authenticationService);
+                authenticationService,
+                screenReceiver);
 
             var window = new MainWindow(_management);
             window.Show();

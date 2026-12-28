@@ -14,7 +14,7 @@ namespace Server.Application
         private readonly IHeartbeatService _heartbeatService;
         private readonly IClientManager _clientManager;
         private readonly IAuthenticationService _authenticationService;
-        private readonly UdpScreenReceiver _screenReceiver;
+        private readonly IScreenReceiver _screenReceiver;
 
         private readonly object _initialInfoLock = new();
         private readonly List<Task> _initialInfoTasks = new();
@@ -39,7 +39,8 @@ namespace Server.Application
             IConnectionManager connectionManager,
             IClientManager clientManager,
             IHeartbeatService heartbeatService,
-            IAuthenticationService authenticationService)
+            IAuthenticationService authenticationService,
+            IScreenReceiver screenReceiver)
         {
             _server = server;
             _discoveryResponder = discoveryResponder;
@@ -47,7 +48,7 @@ namespace Server.Application
             _clientManager = clientManager;
             _heartbeatService = heartbeatService;
             _authenticationService = authenticationService;
-            _screenReceiver = new UdpScreenReceiver(connectionManager);
+            _screenReceiver = screenReceiver;
 
             _connectionManager.SessionAdded += session =>
             {

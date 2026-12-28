@@ -6,7 +6,7 @@ using Shared.Protocol;
 
 namespace Server.Infrastructure
 {
-    public sealed class UdpScreenReceiver
+    public sealed class UdpScreenReceiver : IScreenReceiver
     {
         private const int DefaultPort = 5002;
         private const int MaxFrameLength = 512 * 1024;
