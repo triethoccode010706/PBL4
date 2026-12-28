@@ -12,10 +12,14 @@ namespace Client.Application.Handlers
     public sealed class RegisterPairingCommandHandler : ICommandHandler
     {
         private readonly Func<string> _pairingCodeProvider;
+        private readonly Action? _onPairingRegistered;
 
-        public RegisterPairingCommandHandler(Func<string> pairingCodeProvider)
+        public RegisterPairingCommandHandler(
+            Func<string> pairingCodeProvider,
+            Action? onPairingRegistered = null)
         {
             _pairingCodeProvider = pairingCodeProvider;
+            _onPairingRegistered = onPairingRegistered;
         }
 
         public CommandType CommandType => CommandType.REGISTER_PAIRING;
@@ -27,6 +31,8 @@ namespace Client.Application.Handlers
                 Code = _pairingCodeProvider(),
                 MachineName = Environment.MachineName
             };
+
+            _onPairingRegistered?.Invoke();
 
             return Task.FromResult(Response.Ok(
                 command.RequestId,

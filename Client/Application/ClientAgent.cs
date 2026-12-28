@@ -87,17 +87,36 @@ namespace Client.Application
 
                     StateChanged?.Invoke(ClientConnectionState.Connecting, $"Đang kết nối tới {targetIp}:{targetPort}...");
 
+                    ProtocolSession? protocol = null;
+
                     var dispatcher = ClientDispatcherFactory.Create(
                         _machineInfoProvider,
                         () => _currentPairingCode,
-                        () => StateChanged?.Invoke(ClientConnectionState.Paired, "Đang được hỗ trợ điều khiển màn hình"),
+                        () =>
+                        {
+                            if (protocol != null &&
+                                protocol.AuthStatus != AuthenticationStatus.Authenticated)
+                            {
+                                protocol.MarkAuthenticated();
+                            }
+
+                            StateChanged?.Invoke(ClientConnectionState.Paired, "Đang được hỗ trợ điều khiển màn hình");
+                        },
                         _screenCapture,
                         _streaming,
                         _mouseController,
                         _keyboardController,
                         ReleaseInputState,
                         cancellationToken,
-                        _clientId);
+                        _clientId,
+                        () =>
+                        {
+                            if (protocol != null &&
+                                protocol.AuthStatus == AuthenticationStatus.NotAuthenticated)
+                            {
+                                protocol.MarkPendingPairing();
+                            }
+                        });
 
                     bool connected = await _tcpClient.ConnectAsync(targetIp, targetPort, cancellationToken);
                     if (!connected)
@@ -107,7 +126,7 @@ namespace Client.Application
                         continue;
                     }
 
-                    var protocol = new ProtocolSession(_tcpClient, _tcpClient.Stream, dispatcher);
+                    protocol = new ProtocolSession(_tcpClient, _tcpClient.Stream, dispatcher);
                     protocol.CommandReceived += command =>
                     {
                         if (command.Type == CommandType.DISCONNECT)
