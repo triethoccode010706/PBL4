@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using Client.Domain;
 using Client.Infrastructure;
+using Shared.Models;
 using Shared.Protocol;
 
 namespace Client.Application
@@ -60,6 +61,8 @@ namespace Client.Application
 
             while (!cancellationToken.IsCancellationRequested)
             {
+                int disconnectedByServer = 0;
+
                 try
                 {
                     string targetIp = manualServerIp?.Trim() ?? string.Empty;
@@ -105,6 +108,13 @@ namespace Client.Application
                     }
 
                     var protocol = new ProtocolSession(_tcpClient, _tcpClient.Stream, dispatcher);
+                    protocol.CommandReceived += command =>
+                    {
+                        if (command.Type == CommandType.DISCONNECT)
+                        {
+                            Interlocked.Exchange(ref disconnectedByServer, 1);
+                        }
+                    };
                     StateChanged?.Invoke(ClientConnectionState.WaitingForPairing, "Sẵn sàng! Gửi mã 6 số trên cho người hỗ trợ.");
 
                     await protocol.RunAsync(cancellationToken);
@@ -120,6 +130,14 @@ namespace Client.Application
                 finally
                 {
                     await CleanupSessionAsync();
+                }
+
+                if (Volatile.Read(ref disconnectedByServer) == 1)
+                {
+                    StateChanged?.Invoke(
+                        ClientConnectionState.Disconnected,
+                        "Máy chủ đã ngắt kết nối. Bấm Kết nối để kết nối lại.");
+                    break;
                 }
 
                 if (!cancellationToken.IsCancellationRequested)
