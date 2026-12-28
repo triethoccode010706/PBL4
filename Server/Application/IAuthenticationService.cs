@@ -10,7 +10,7 @@ namespace Server.Application
 {
     public interface IAuthenticationService
     {
-        Task<bool> AuthenticateAsync(
+        Task<string?> RequestPairingCodeAsync(
             IClientSession session,
             CancellationToken cancellationToken);
     }

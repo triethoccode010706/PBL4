@@ -37,8 +37,8 @@ namespace Server.Application
 
                     foreach (var session in _connections.GetSessions())
                     {
-                        if (session.AuthStatus !=
-                            AuthenticationStatus.Authenticated)
+                        if (session.AuthStatus != AuthenticationStatus.Authenticated &&
+                            session.AuthStatus != AuthenticationStatus.PendingPairing)
                         {
                             continue;
                         }

@@ -19,7 +19,6 @@ namespace Shared.Protocol
         public event Action<Command>? CommandReceived;
         public event Action<Response>? ResponseReceived;
         public event Action<Response>? ResponseSent;
-        public event Action<ScreenFrame>? ScreenFrameReceived;
         public ProtocolSession(
             IDataSender sender,
             Stream stream,
@@ -137,10 +136,6 @@ namespace Shared.Protocol
                     {
                         HandleInboundResponse(envelope.Response);
                     }
-                    else if (envelope.Kind == ProtocolMessageKinds.ScreenFrame && envelope.ScreenFrame != null)
-                    {
-                        ScreenFrameReceived?.Invoke(envelope.ScreenFrame);
-                    }
                 }
             }
             catch (OperationCanceledException)
@@ -205,12 +200,24 @@ namespace Shared.Protocol
                 }
             }
         }
-        public void MarkAuthenticated()
+        public void MarkPendingPairing()
         {
             if (AuthStatus != AuthenticationStatus.NotAuthenticated)
             {
                 throw new InvalidOperationException(
-                    "Phiên không ở trạng thái chờ xác thực.");
+                    "Phiên không ở trạng thái khởi tạo để chờ ghép nối.");
+            }
+
+            AuthStatus = AuthenticationStatus.PendingPairing;
+        }
+
+        public void MarkAuthenticated()
+        {
+            if (AuthStatus != AuthenticationStatus.NotAuthenticated &&
+                AuthStatus != AuthenticationStatus.PendingPairing)
+            {
+                throw new InvalidOperationException(
+                    "Phiên không ở trạng thái chờ xác thực hoặc chờ ghép nối.");
             }
 
             AuthStatus = AuthenticationStatus.Authenticated;
@@ -230,22 +237,6 @@ namespace Shared.Protocol
             return CommandAuthorization.CanExecute(
                 command.Type,
                 AuthStatus);
-        }
-        public async Task SendScreenFrameAsync( ScreenFrame frame,CancellationToken cancellationToken = default)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-
-            var envelope = new ProtocolEnvelope
-            {
-                Kind = ProtocolMessageKinds.ScreenFrame,
-                ScreenFrame = frame
-            };
-
-            _validator.ValidateEnvelope(envelope);
-
-            await WriteEnvelopeAsync(
-                envelope,
-                cancellationToken);
         }
     }
 }

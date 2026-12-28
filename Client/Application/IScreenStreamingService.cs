@@ -8,6 +8,8 @@ namespace Client.Application
 {
     public interface IScreenStreamingService
     {
+        void ConfigureServerEndpoint(string serverIp);
+
         Task StartAsync(CancellationToken sessionToken);
 
         Task StopAsync();

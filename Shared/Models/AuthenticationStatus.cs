@@ -9,6 +9,7 @@ namespace Shared.Models
     public enum AuthenticationStatus
     {
         NotAuthenticated,
+        PendingPairing,
         Authenticated,
         Failed
     }

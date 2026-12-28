@@ -8,5 +8,6 @@
         public string OsDescription { get; set; } = string.Empty;
         public string CpuInfo { get; set; } = string.Empty;
         public string RamInfo { get; set; } = string.Empty;
+        public Guid ClientId { get; set; }
     }
 }

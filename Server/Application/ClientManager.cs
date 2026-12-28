@@ -10,17 +10,32 @@ namespace Server.Application
     {
         private readonly ConcurrentDictionary<string, ConnectedClient>
             _clients = new();
+        private readonly object _clientRegistryLock = new();
+
+        private readonly Dictionary<Guid, ConnectedClient> _knownClients = new();
 
         public event Action<ConnectedClient>? ClientUpdated;
 
         public bool AddClient(ConnectedClient client)
         {
-            return _clients.TryAdd(client.SessionId, client);
+            lock (_clientRegistryLock)
+            {
+                return _clients.TryAdd(client.SessionId, client);
+            }
         }
 
         public bool RemoveClient(string sessionId)
         {
-            return _clients.TryRemove(sessionId, out _);
+            lock (_clientRegistryLock)
+            {
+                if (!_clients.TryRemove(sessionId, out var client))
+                {
+                    return false;
+                }
+
+                client.MarkDisconnected();
+                return true;
+            }
         }
 
         public ConnectedClient? GetClient(string sessionId)
@@ -63,25 +78,53 @@ namespace Server.Application
             string ipAddress,
             string osDescription,
             string cpuInfo,
-            string ramInfo)
+            string ramInfo,
+            Guid clientId)
         {
-            ConnectedClient? client = GetClient(sessionId);
+            ConnectedClient client;
 
-            if (client == null)
+            lock (_clientRegistryLock)
             {
-                return false;
+                if (!_clients.TryGetValue(sessionId, out var current))
+                {
+                    return false;
+                }
+
+                client = current;
+
+                if (clientId != Guid.Empty)
+                {
+                    if (client.ClientId != Guid.Empty &&
+                        client.ClientId != clientId)
+                    {
+                        return false;
+                    }
+
+                    if (_knownClients.TryGetValue(clientId, out var previous) &&
+                        previous.SessionId != sessionId &&
+                        _clients.ContainsKey(previous.SessionId))
+                    {
+                        return false;
+                    }
+
+                    client.ClientId = clientId;
+                }
+
+                client.UpdateSystemInfo(
+                    machineName,
+                    userName,
+                    ipAddress,
+                    osDescription,
+                    cpuInfo,
+                    ramInfo);
+
+                if (client.ClientId != Guid.Empty)
+                {
+                    _knownClients[client.ClientId] = client;
+                }
             }
 
-            client.UpdateSystemInfo(
-                machineName,
-                userName,
-                ipAddress,
-                osDescription,
-                cpuInfo,
-                ramInfo);
-
             ClientUpdated?.Invoke(client);
-
             return true;
         }
 
@@ -125,6 +168,39 @@ namespace Server.Application
             }
 
             return timedOutClients;
+        }
+        public IReadOnlyList<ClientListEntry> GetClientList()
+        {
+            lock (_clientRegistryLock)
+            {
+                var rows = new List<ClientListEntry>();
+
+                foreach (var pair in _knownClients)
+                {
+                    ConnectedClient client = pair.Value;
+                    bool isActive = _clients.ContainsKey(client.SessionId);
+
+                    rows.Add(new ClientListEntry(
+                        $"client:{pair.Key:D}",
+                        isActive ? client.SessionId : null,
+                        client.GetSystemInfoSnapshot()));
+                }
+
+                foreach (ConnectedClient client in _clients.Values)
+                {
+                    if (client.ClientId != Guid.Empty)
+                    {
+                        continue;
+                    }
+
+                    rows.Add(new ClientListEntry(
+                        $"session:{client.SessionId}",
+                        client.SessionId,
+                        client.GetSystemInfoSnapshot()));
+                }
+
+                return rows;
+            }
         }
     }
 }

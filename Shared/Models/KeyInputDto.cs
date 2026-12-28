@@ -6,9 +6,10 @@ using System.Threading.Tasks;
 
 namespace Shared.Models
 {
-    public sealed class ScreenFrame
+    public sealed class KeyInputDto
     {
-        public byte[] ImageData { get; set; }
-            = Array.Empty<byte>();
+        public required int VirtualKeyCode { get; set; }
+
+        public required bool IsExtended { get; set; }
     }
 }
