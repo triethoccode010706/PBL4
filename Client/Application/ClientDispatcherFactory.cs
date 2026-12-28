@@ -17,14 +17,15 @@ namespace Client.Application
             IKeyboardController keyboardController,
             Action releaseInput,
             CancellationToken sessionToken,
-            Guid clientId)
+            Guid clientId,
+            Action? onPairingRegistered = null)
         {
             var dispatcher = new CommandDispatcher();
 
             dispatcher.Register(new PingCommandHandler());
             dispatcher.Register(new DisconnectCommandHandler());
             dispatcher.Register(new GetInfoCommandHandler(machineInfoProvider, clientId));
-            dispatcher.Register(new RegisterPairingCommandHandler(pairingCodeProvider));
+            dispatcher.Register(new RegisterPairingCommandHandler(pairingCodeProvider, onPairingRegistered));
             dispatcher.Register(new PairApprovedCommandHandler(onPaired));
             dispatcher.Register(new CaptureScreenCommandHandler(screenCapture));
             dispatcher.Register(new StartScreenCommandHandler(streaming, sessionToken));

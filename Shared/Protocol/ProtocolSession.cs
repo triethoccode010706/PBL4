@@ -163,7 +163,19 @@ namespace Shared.Protocol
         {
             CommandReceived?.Invoke(command);
 
-            Response response = await _dispatcher.DispatchAsync(command, cancellationToken);
+            Response response;
+            if (!CanExecuteCommand(command))
+            {
+                response = Response.Fail(
+                    command.RequestId,
+                    "UNAUTHORIZED",
+                    $"Lệnh {command.Type} không được phép ở trạng thái {AuthStatus}.");
+            }
+            else
+            {
+                response = await _dispatcher.DispatchAsync(command, cancellationToken);
+            }
+
             await WriteEnvelopeAsync(new ProtocolEnvelope
             {
                 Kind = ProtocolMessageKinds.Response,
